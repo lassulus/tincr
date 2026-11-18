@@ -466,9 +466,15 @@ impl Daemon {
                 Some(src) => {
                     let now = self.timers.now();
                     let path = &mut self.dp.tunnels.entry(from_nid).or_default().path;
+                    let old = path.underlay();
                     if path.on_authenticated_rx(src, sock, now) {
                         let confirmed = path.confirmed();
-                        log::debug!(target: "tincd::net", "UDP address of {from_name} is {src}");
+                        match old.filter(|old| confirmed && *old != src) {
+                            Some(old) => log::info!(target: "tincd::net",
+                                                    "UDP address of {from_name} moved from {old} to {src}"),
+                            None => log::debug!(target: "tincd::net",
+                                                "UDP address of {from_name} is {src}"),
+                        }
                         self.publish_path(from_nid);
                         // A NAT rebind: third nodes punch the advertised port.
                         nw |= confirmed && self.advertise_udp_edge_addr(from_nid);
