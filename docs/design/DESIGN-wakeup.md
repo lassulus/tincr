@@ -4,226 +4,236 @@ Phase 1 (`OnDemand = yes`, `IdleTimeout`) makes an idle phone cost nothing:
 no meta connection, no timers, `epoll_wait` without timeout. The price is
 that traffic *towards* the phone fails while it sleeps: the phone is
 unreachable in the graph, so every other node answers packets for its
-subnets with ICMP net-unreachable locally. Phase 2 adds one cheap, kept-alive
-connection from the phone to a relay node that tells the phone "someone
-wants you". Which node that is comes from configuration only (§0.1), e.g.
-one public node of the mesh; nothing in code or defaults names a node,
-address, port or prefix.
+subnets with ICMP net-unreachable locally.
 
-## 0. Wake channel vs. traffic paths
+Phase 2 keeps one cheap connection open while the phone sleeps: a
+*doorbell* to a nearby relay that says "someone wants you". There is no
+relay setting. The relay is whichever `ConnectTo` candidate the phone is
+already using, if it announces support (§1). It moves when the network
+changes. Any tincr node can serve as a relay by default (§2).
 
-The relay connection is **only** a doorbell. It never carries data and
-never serves as the phone's meta connection for normal operation:
+## 0. Traffic paths (unchanged from phase 1)
 
-- **Meta connection when awake:** phase 1 behaviour, unchanged. On wake the
-  phone dials *all* its `ConnectTo` candidates at once and keeps the first
-  that completes the handshake (`ondemand_race_won`); the rest are dropped,
-  so there is one meta connection. Handshake RTT is the proximity measure:
-  at home the home server (LAN, ~1 ms) beats a public relay (tens of ms); on
-  mobile the nearest public node wins. If it dies, all candidates are raced
-  again. The relay may also be a `ConnectTo` candidate, without any
-  preference. Candidates are exactly the `ConnectTo` lines; nothing else.
-- **Data:** whatever tinc already does: per-peer SPTPS over direct UDP
-  (including `LocalDiscovery` to LAN addresses), relayed over the meta
+- **Meta connection when awake:** on wake the phone dials *all* its
+  `ConnectTo` candidates at once and keeps the first that completes the
+  handshake (`ondemand_race_won`); the rest are dropped. Handshake RTT is
+  the proximity measure. At home the LAN home server (~1 ms) beats a
+  public node (tens of ms). On mobile the nearest public node wins.
+  Candidates are exactly the `ConnectTo` lines.
+- **Data:** whatever tinc already does: per-peer SPTPS over direct UDP,
+  including `LocalDiscovery` to LAN addresses. Data goes over the meta
   path only until UDP is confirmed. Tests:
-  `netns::ondemand::ondemand_wake_prefers_near_peer` (near peer and far hub
-  both `ConnectTo`; only the near one is kept, RTT shows no detour) and
-  `netns::ondemand::ondemand_data_goes_direct` (only the far hub is a
-  `ConnectTo`; data to a LAN peer still goes direct over UDP).
-- **Wake channel:** a separate, permanently dormant connection to the
-  configured relay, open the whole time the VPN is on, asleep or awake.
-  Keeping it independent of the sleep state keeps the state machine
-  simple; while the phone is awake nothing routes through it (below).
+  `netns::ondemand::ondemand_wake_prefers_near_peer` and
+  `netns::ondemand::ondemand_data_goes_direct`.
+- **Doorbell:** a dormant meta connection that only rings. It carries no
+  data, no gossip and no `PING` other than the keepalive (§4).
 
-### 0.1 Configuration
+## 1. Choosing the relay dynamically
 
-Everything is configuration; the code knows no node names, addresses,
-ports or prefixes:
+- **Capability flag.** A node that can hold dormant connections sets a
+  new bit in the `options` field of `ACK`, next to `INDIRECT`, `TCPONLY`,
+  `PMTU_DISCOVERY` and `CLAMP_MSS`. Edge options travel in `ADD_EDGE`, so
+  every node sees which peers announce the bit without dialing them. C
+  tinc and older tincr nodes do not set it, so they are skipped. C tinc
+  preserves and ignores unknown bits, so mixed meshes keep working.
+  Pick a bit upstream does not use, below the top byte (which carries
+  `PROT_MINOR`), and record it in `docs/COMPAT.md`. Upstream could later
+  assign the same bit. That is the one compatibility risk.
+- **Going to sleep.** When `IdleTimeout` expires, the phone does not close
+  its meta connection if the peer announced the flag. It sends `DORMANT`
+  on it instead. The race already chose that peer as the closest, so the
+  doorbell lands on the LAN home server at home and on a nearby public
+  node on mobile. If the current peer lacks the flag, the phone dials the
+  capable `ConnectTo` candidates (the same race, capable ones only), and
+  the winner gets `DORMANT`. If no candidate is capable, the phone sleeps
+  without a doorbell, as in phase 1.
+- **Network change.** Android reports it through `ConnectivityManager`.
+  The app already forwards it to tincd as `REQ_RETRY`. In phase 1 that is
+  a no-op while asleep. In phase 2, a dormant phone re-races its capable
+  candidates on `REQ_RETRY`, sends `DORMANT` to the winner and closes the
+  old doorbell. This happens without leaving the dormant state: no edges
+  and no graph dump.
+- **Waking.** The relay sends `WAKE`. The phone answers `AWAKE` on the
+  same connection, which turns it back into a normal meta connection: the
+  relay adds the edge and sends the usual state dump. The doorbell peer
+  is the current race winner by construction (re-raced on every network
+  change), so no new race is needed and wake costs no handshake. If the
+  doorbell is gone (§3), wake falls back to the phase 1 race.
 
-- `tinc.conf` on the phone: `WakeRelay = NAME` (may be repeated; the
-  first one that answers is used, the others are fallbacks). Its address,
-  port and key come from `hosts/NAME` like any other node. Unset = no
-  wake channel (phase 1 behaviour).
-- `tinc.conf` on the relay: `WakeRelayFor = NAME` (repeatable) or a
-  boolean `AcceptDormant = yes`, so a node only holds dormant connections
-  it was asked to.
-- Path choice when awake: the `ConnectTo` lines (race, §0) and whatever
-  the graph offers for data (direct UDP, `LocalDiscovery`).
-- Android: `vpn.conf` keeps only the TUN settings (addresses, routes, DNS,
-  MTU). The app may expose `WakeRelay` in its UI; it writes it into
-  `tinc.conf` like the `ConnectTo` list, with no default value.
+## 2. Accepting doorbells
 
-## 1. Where the relay lives
+- **Accept by default.** Any node authenticated over the normal meta
+  handshake, with its key from `hosts/`, may send `DORMANT`. There is no
+  allow-list. Authentication is the same as for any meta connection.
+- **Limit.** Each relay holds at most a built-in number of dormant
+  connections (order of 100; each costs one socket, SPTPS state and a
+  bounded hold queue). A configuration knob is added only if a real
+  deployment needs one. When the limit is hit, the relay answers `DORMANT`
+  with a refusal and closes the connection. The phone tries the next
+  capable candidate in race order. If all refuse, it sleeps without a
+  doorbell and tries again on the next network change or backoff tick.
+- **Relay behaviour for a dormant connection:**
+  - no edge;
+  - no gossip forwarded to it;
+  - no `PING` from the relay;
+  - liveness window ≈ 2× the maximum keepalive interval (§4) instead of
+    `PingTimeout`.
 
-### Option A (recommended): a dormant meta connection inside tincd on the relay
+## 3. Routing while asleep
 
-**Wake rule (same as phase 1's idle rule):** only directed unicast addressed
-to one of the sleeping node's subnets wakes it. Multicast and broadcast
-(`224.0.0.0/4`, `255.255.255.255`, a known subnet's broadcast address,
-`ff00::/8`) and IPv6 link-local never do. On a real mesh the steady
-unsolicited traffic is exactly that kind (LAN-sync discovery beacons, SSDP,
-IGMP, MLD), so anything else would wake the phone every 30 s.
+- **Fallback subnets.** On `DORMANT` the phone's edges go away, as in
+  phase 1. The relay then announces the phone's subnets (the ones the
+  graph attributed to the phone) as its own with a high weight, the same
+  mechanism as `Subnet = ADDR#WEIGHT`.
+  - Other nodes keep a route for those subnets and send packets to the
+    relay over their normal tunnel with it. The relay decrypts them and
+    sees the destination.
+  - The phone is not simply kept in the graph with an edge to the relay,
+    because senders would then encrypt end to end to the phone. A
+    forwarding relay cannot see the inner destination, and the phone is
+    not there to answer the key exchange.
+  - On `AWAKE` the phone's own, lower-weight subnets come back and the
+    relay withdraws its fallback subnets.
+  - When the doorbell moves, the old relay withdraws and the new one
+    announces. Briefly overlapping announcements are harmless, because
+    the lower weight wins.
+- **Wake rule (same as phase 1's idle rule).** Only directed unicast to
+  one of the sleeper's subnets rings. Multicast and broadcast never ring
+  and never reach this check, because they take tinc's broadcast path.
+  That covers `224.0.0.0/4`, `255.255.255.255`, a known subnet's
+  broadcast address, `ff00::/8` and IPv6 link-local. On a real mesh the
+  steady unsolicited traffic is exactly that kind (discovery beacons,
+  SSDP, IGMP, MLD). Ringing on it would wake the phone every 30 s.
+- **Hold, then forward.** The first directed-unicast packet makes the
+  relay send `WAKE` (debounced). The relay holds that packet and the ones
+  after it, bounded per sleeper by count, bytes and ~10 s, like phase 1's
+  hold queue. After `AWAKE` it forwards them along the now-best route.
+  - Why hold and not drop: the first packet is usually a TCP SYN or a DNS
+    query, and losing it costs the sender a 1 s retransmit timeout, often
+    more. With holding, the first ping succeeds.
+  - On overflow or timeout the relay drops the packet and answers ICMP
+    unreachable, as phase 1 does. Packets for those subnets that are not
+    directed unicast are dropped without ringing.
+- **`StrictSubnets`.** Nodes with `StrictSubnets` reject subnets that are
+  not in their own `hosts/RELAY`. With a dynamic relay, listing them
+  would mean per-phone entries on every possible relay, so those nodes
+  simply cannot wake the phone. They see it unreachable, as today, and
+  nothing else breaks. A dormant node cannot make the relay claim foreign
+  subnets: the relay re-announces only subnets that the graph already
+  attributed to that authenticated node.
 
-This rules out waking on a `REQ_KEY` or on relayed tunnel data: per-peer
-data is SPTPS-encrypted end to end between sender and phone, so a relay
-that only forwards cannot see the inner destination, and a sender's key
-exchange may have been triggered by a broadcast. The relay must therefore
-terminate the traffic itself while the phone sleeps:
+## 4. Failure cases and keepalive
 
-1. The phone opens the wake channel to the relay and sends a new request
-   `DORMANT` right after `ACK` (tincr extension, gated on a `ConnOptions`
-   bit negotiated in `ID`/`ACK`, so C tinc peers never see it). The relay
-   adds no edge for this connection; the phone keeps it out of its own
-   graph too.
-2. While the phone sleeps (no edges), the relay announces the phone's
-   subnets as its own with a high weight (fallback subnets, the same
-   mechanism as `Subnet = ADDR#WEIGHT`). Senders route packets for the
-   phone's addresses to the relay over their normal tunnel with it, so the
-   relay decrypts them and sees the destination. When the phone is awake
-   its own, lower-weight announcements win and nothing goes to the relay.
-3. Multicast and broadcast reach the relay over tinc's broadcast path like
-   any node. The relay never forwards them over a dormant connection and
-   never treats them as a wake event.
-4. Wake: a packet routed to one of the fallback subnets whose destination
-   is directed unicast (the phase 1 `unicast()` check) makes the relay send
-   one `WAKE` line on the dormant connection (debounced) and hold the packet
-   (bounded, ~10 s, like phase 1's hold queue). Anything else for those
-   subnets is dropped; nothing on the relay polls.
-5. The phone runs `ondemand_wake`: the normal race over its `ConnectTo`
-   candidates picks the closest meta peer; the relay is not preferred. The
-   phone's subnets come back with their normal weight, the relay withdraws
-   its fallback subnets, forwards what it held along the now-best route,
-   and senders switch to the phone itself (direct UDP where NATs allow).
+- **The LAN relay is lost when the phone leaves home.** Android reports
+  the network change, and `REQ_RETRY` re-races over mobile (§1). Until
+  then the old doorbell is dead, and wake-ups in that window are missed.
+  The window is as short as Android's network callback.
+- **The relay restarts or the connection dies.** The phone sees EOF, or
+  the next keepalive fails. It re-races its capable candidates with
+  tinc's existing outgoing-connection backoff. If the relay host vanished
+  without a FIN, detection waits for the next keepalive.
+- **Keepalive interval vs NAT and carrier timeouts.** The doorbell is a
+  phone → relay TCP connection, and both ends must survive the carrier's
+  NAT or firewall idle timeout:
+  - RFC 5382 asks NATs to keep established TCP mappings for at least
+    2 h 4 min, but carrier-grade NATs often expire them after minutes.
+    Reported values vary per carrier and APN, from a few minutes to
+    hours; they have not been measured for the user's carriers, so
+    measure before picking defaults. Home Wi-Fi routers are usually much
+    more generous, and a LAN relay sees no NAT at all.
+  - In Doze, alarms are deferred except `setAndAllowWhileIdle` and
+    `setExactAndAllowWhileIdle`, which fire at most once per nine minutes
+    per app. Kernel TCP keepalive timers do not wake a suspended phone.
+    The keepalive is therefore driven by such an alarm: the app asks
+    tincd over the control socket to send one `PING` on the doorbell.
+  - The interval is chosen and adapted in the app, starting from a
+    generic 25 min with no network-specific value. If the doorbell dies
+    before the next alarm, halve the interval for that network, keyed by
+    Wi-Fi SSID or carrier, with a floor of 9 min. After a few successful
+    rounds, probe longer again. The relay's liveness window (§2) covers
+    the maximum interval.
+- **Android constraints.** The VPN app already runs a foreground service.
+  Foreground-service processes keep network access in Doze [INFERENCE:
+  verify on the Pixel with `adb shell dumpsys deviceidle force-idle`];
+  otherwise the user exempts the app from battery optimisation. A socket
+  blocked in `read()` costs no CPU. An incoming segment wakes the
+  application processor through the modem, which is how FCM delivers
+  pushes. After a wake, the app holds a partial wake lock for the few
+  seconds until tincd reports a meta peer. tincd runs under the app's
+  UID, so it gets the same network policy as the app.
 
-Why this one: authentication, encryption and NAT traversal to the relay are
-reused (the meta SPTPS session with the existing host keys); no second
-service to deploy; the relay knows exactly which node is dormant. Cost: the
-relay must run tincr (every other node is unchanged and may stay C tinc),
-and a small protocol extension (`DORMANT`, `WAKE`, an option bit).
-
-Risks:
-- Nodes with `StrictSubnets` only accept the relay's fallback subnets if
-  their copy of `hosts/RELAY` lists them (with the high weight). That is
-  configuration on those nodes, per phone; without it they cannot wake the
-  phone, nothing else breaks.
-- The relay must bound held packets per dormant node (count and bytes) and
-  give up after ~10 s with ICMP unreachable, as phase 1 does.
-- A sender spraying directed unicast at a sleeping phone keeps it awake.
-  That is the point of the feature (lass's rule: directed traffic counts).
-- Relay down: incoming wake-ups fail, outgoing traffic is unaffected
-  (the race just never picks the relay).
-
-### Option B: a separate tiny wake service on the relay host
-
-If the relay must keep running C tinc:
-
-- The relay advertises the phone's subnets itself with a worse weight
-  (`Subnet = PHONE_ADDR/32#1000` in `hosts/RELAY`). While the phone is
-  reachable its own subnet (weight 10) wins; while it sleeps lookups fall
-  back to the relay, so traffic for the phone lands on the relay's TUN.
-- On the relay, `ip route add PHONE_ADDR dev wake0` sends those packets to a
-  TUN owned by a small `tincr-wake` service. It reads the first packet,
-  pushes one byte over the phone's kept-alive connection, and drops (or
-  buffers and re-injects) the rest.
-- The phone authenticates to `tincr-wake` with its tinc Ed25519 key (SPTPS
-  stream with the existing keys, so no TLS stack).
-
-Downsides: nodes with `StrictSubnets` only accept the relay's extra
-subnets if the distributed `hosts/RELAY` contains them; two places to
-configure per phone; a second daemon to run; packets that arrive before the
-wake are lost unless the service re-injects them.
-
-## 2. How the relay detects traffic for a dormant node
-
-Option A: in the relay's tincd, where a packet is delivered to a subnet the
-relay owns: if it is a fallback subnet of a dormant node and the packet is
-directed unicast, send `WAKE` (once, debounced) and hold the packet;
-multicast and broadcast never reach this check because they take the
-broadcast path. Nothing on the relay polls.
-
-Option B: the kernel routes to `wake0`; the service blocks in `read()`.
-
-## 3. Keepalive interval vs. NAT / carrier timeouts
-
-The wake channel is phone → relay TCP. Both ends of it must survive the
-carrier's NAT/firewall idle timeout:
-
-- RFC 5382 asks NATs to keep established TCP mappings for at least 2 h 4 min,
-  but carrier-grade NATs often expire them after minutes; reported values
-  vary per carrier and APN from a few minutes to hours (not measured for
-  the user's carriers; measure before picking defaults). Wi-Fi home routers are
-  usually much more generous.
-- In Doze, alarms are deferred except `setAndAllowWhileIdle` /
-  `setExactAndAllowWhileIdle`, which fire at most once per nine minutes per
-  app. Kernel TCP keepalive timers do not wake a suspended phone, so the
-  keepalive is driven by such an alarm: the app asks tincd over the control
-  socket to send one `PING` on the dormant connection.
-- Start at `WakeKeepalive` (phone `tinc.conf`, generic default 25 min, not
-  tied to any network), then adapt per network: if the connection dies before the
-  next alarm, halve the interval for
-  that network (keyed by `Network` / Wi-Fi SSID / carrier), floor 9 min; after
-  a few successful rounds probe longer again. The relay must accept a dormant
-  connection silent for up to ~2× the maximum interval instead of its usual
-  `PingTimeout`.
-- On network change (`ConnectivityManager` callback) the dormant connection
-  is dead anyway; the phone redials it immediately (cheap: one TCP+SPTPS
-  handshake, no gossip dump because it goes straight to `DORMANT`).
-
-## 4. Android constraints
-
-- The VPN app already runs a foreground service (required for `VpnService`).
-  Processes in foreground-service state keep network access in Doze
-  [INFERENCE: platform network policy treats foreground-service process state
-  as allowed while idle; verify on the Pixel with
-  `adb shell dumpsys deviceidle force-idle`]. If that does not hold, the user
-  must exempt the app from battery optimisation (acceptable per the Doze
-  exemption table: the app's core function is a persistent connection).
-- A socket blocked in `read()` costs no CPU. An incoming TCP segment on an
-  established connection wakes the application processor through the modem,
-  which is exactly how FCM delivers pushes; nothing else has to stay awake.
-- Wake locks are ignored in Doze; tincd doesn't need one while blocked. After
-  a wake, the app should hold a partial wake lock for the few seconds the
-  race and key exchange take, released when tincd reports a meta peer.
-- tincd is a child process of the app's UID, so it gets the same network
-  policy as the app.
-
-## 5. Battery estimate
+## 5. Battery estimate (estimate, not measured)
 
 Order of magnitude, cellular, screen off:
 
-- One keepalive exchange promotes the radio to connected state and holds it
-  for the inactivity tail. Literature values for LTE are ~1 W for ~10 s,
-  i.e. ~5–12 J per isolated exchange; 5G NR with C-DRX is somewhat lower.
-- At one exchange per 25 min: ~58 exchanges/day ≈ 0.3–0.7 kJ/day. A Pixel
-  9a battery holds ~5100 mAh × 3.85 V ≈ 70 kJ, so **≈0.5–1 % per day**.
-  At the 9-minute floor: ≈1.5–3 % per day.
-- For comparison, the always-connected setup sends at least a TCP `PING`
-  every 60 s plus a UDP keepalive every 10 s (`UDPDiscoveryKeepaliveInterval`)
-  per active tunnel plus mesh gossip; each of those restarts the radio
-  tail, so the radio effectively never reaches idle. That is tens of percent
-  per day, matching the reported drain.
-- Waking for real traffic costs a short race (one TCP+SPTPS handshake per
-  `ConnectTo` candidate, all but the winner cut off; keep the candidate
-  list short), one full state dump from the winner (a large mesh: a few hundred
-  `ADD_EDGE`/`ADD_SUBNET` lines, tens of KB), then `IdleTimeout` of normal
-  operation with data on direct UDP.
+- One keepalive exchange promotes the radio and holds it for the
+  inactivity tail. Literature values for LTE are ~1 W for ~10 s, i.e.
+  ~5–12 J per isolated exchange. 5G NR with C-DRX is somewhat lower.
+- At one exchange per 25 min (~58/day ≈ 0.3–0.7 kJ/day) against a Pixel
+  9a battery of ~5100 mAh × 3.85 V ≈ 70 kJ, the cost is **≈0.5–1 % per
+  day**. At the 9-minute floor it is ≈1.5–3 % per day. At home with a
+  LAN relay, the keepalive costs Wi-Fi power only.
+- For comparison, the always-connected setup sends a TCP `PING` at least
+  every 60 s, plus a UDP keepalive every 10 s per active tunnel, plus
+  mesh gossip. The radio never reaches idle, which costs tens of percent
+  per day and matches the reported drain.
+- Waking for real traffic needs no handshake (`AWAKE` on the doorbell).
+  It costs one state dump from the relay (tens of KB on a large mesh),
+  then `IdleTimeout` of normal operation. A network change costs one race
+  over the capable candidates, so keep the `ConnectTo` list short.
 
-## 6. Work items (for when this gets built)
+## 6. Alternative: UnifiedPush/ntfy as the doorbell
 
-1. Protocol: option bit + `DORMANT`/`WAKE` requests, documented in
-   `docs/PROTOCOL.md`; C tinc never receives them.
-2. Relay: `WakeRelayFor`/`AcceptDormant` option (§0.1); per-connection
-   dormant flag; gossip and `PING` suppression; fallback subnets announced
-   while the node sleeps and withdrawn when it wakes; the directed-unicast
-   wake check and a per-node bounded hold queue; long liveness window.
-3. Phone daemon: the `WakeRelay` option (§0.1) that opens the dormant
-   connection outside the `ConnectTo` race and outside its graph; `WAKE`
-   runs `ondemand_wake`; a control request "send keepalive now".
-4. App: `setExactAndAllowWhileIdle` keepalive alarm with adaptive interval;
-   redial on network change; short wake lock after wake.
-5. Tests (netns): a third node pings the sleeping phone through the relay
-   and the first ping succeeds; with a near `ConnectTo` peer present the
-   woken phone's meta connection is the near peer and the ping RTT shows no
-   detour via the relay; multicast/broadcast (SSDP, IGMP, MLD, discovery
-   beacons) to the sleeping phone's network produce no `WAKE`; gossip churn
-   on the relay produces zero packets on the dormant connection.
+A push service (UnifiedPush with an ntfy server, or FCM) could ring
+instead. The relay would POST to the phone's push endpoint, and Android
+would deliver the push over its existing push connection with no
+keepalive of our own. It is not the default because:
+
+- it adds a service outside the mesh, with its own credentials;
+- the phone has to publish its endpoint to whoever may ring;
+- with FCM, it depends on Google, which GrapheneOS users often avoid.
+
+The in-mesh doorbell reuses tinc's keys, NAT traversal and graph. It may
+be added later as a second ring path on the relay.
+
+## 7. Work items (for when this gets built)
+
+1. **Protocol.**
+   - Capability bit in `ACK` options.
+   - `DORMANT` (with the refusal answer), `WAKE` and `AWAKE`.
+   - Document them in `docs/PROTOCOL.md` and correct its "no capability
+     bits" sentence. Record the bit in `docs/COMPAT.md`.
+2. **Relay (every tincr node, on by default).**
+   - Announce the bit; dormant-connection limit and refusal.
+   - Per-connection dormant flag with no edge, gossip or `PING`, and the
+     long liveness window.
+   - Fallback subnets announced on `DORMANT`, withdrawn on `AWAKE` or
+     close.
+   - The directed-unicast ring check, debounced `WAKE`, and a per-sleeper
+     bounded hold queue that is flushed after `AWAKE`.
+3. **Phone daemon.**
+   - On idle: `DORMANT` on the current peer if it is capable, otherwise
+     race the capable candidates.
+   - `REQ_RETRY` while dormant re-races the capable candidates and moves
+     the doorbell.
+   - `WAKE` → `AWAKE` on the same connection; a lost doorbell triggers a
+     re-race with backoff.
+   - Control request "send keepalive now".
+4. **App.** `setExactAndAllowWhileIdle` keepalive alarm with an adaptive
+   interval, and a short wake lock after a wake. The existing network
+   callback already sends `REQ_RETRY`.
+5. **Tests (netns).**
+   - A third node pings the sleeping phone, and the first ping succeeds
+     through the hold queue.
+   - With a near and a far capable candidate, the doorbell sits on the
+     near one. After a simulated network change that makes the far one
+     win, the doorbell moves and the near relay withdraws its fallback
+     subnets.
+   - A C tinc or old-tincr candidate (no bit) is never used as a
+     doorbell.
+   - A relay at its limit refuses, and the phone parks on the next
+     candidate.
+   - Multicast or broadcast (SSDP, IGMP, MLD, discovery beacons) to the
+     sleeper's network produces no `WAKE`.
+   - Gossip churn on the relay produces only keepalive traffic on the
+     dormant connection.
