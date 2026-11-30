@@ -49,6 +49,10 @@ class MainActivity : Activity() {
     // The VPN consent dialog is up or just answered; resolved in onResume.
     private var consentPending = false
 
+    // Consent came back denied; Android also does that, without showing the
+    // dialog, while another app is the Always-on VPN. Cleared on the next try.
+    private var denied = false
+
     // One control session while visible, closed in onPause.
     private val ctl by lazy { TincCtl(settings.dir) }
 
@@ -151,11 +155,17 @@ class MainActivity : Activity() {
         showHint(lockdown)
     }
 
-    // Only the user can change it, in Android's VPN settings.
+    // Both are Android settings only the user can change.
     private fun showHint(lockdown: Boolean) {
-        hint.text = "Block connections without VPN is on: only the VPN's networks will work. " +
-            "Turn it off in VPN settings to keep the rest of your internet."
-        hint.visibility = if (lockdown) View.VISIBLE else View.GONE
+        val text = when {
+            lockdown -> "Block connections without VPN is on: only the VPN's networks will work. " +
+                "Turn it off in VPN settings to keep the rest of your internet."
+            denied -> "If no permission dialog appeared, another app is probably set as " +
+                "Always-on VPN. Turn that off in VPN settings, then try again."
+            else -> null
+        }
+        hint.text = text
+        hint.visibility = if (text == null) View.GONE else View.VISIBLE
         vpnSettings.visibility = hint.visibility
     }
 
@@ -173,6 +183,7 @@ class MainActivity : Activity() {
 
     private fun switchOn() {
         save()
+        denied = false
         val consent = VpnService.prepare(this)
         if (consent == null) return start()
         Log.i(TAG, "asking for VPN consent")
@@ -192,7 +203,9 @@ class MainActivity : Activity() {
         } else {
             Log.i(TAG, "VPN consent not granted")
             toggle.isChecked = false
+            denied = true
             setNote("VPN permission not granted.")
+            showHint(false)
         }
     }
 
