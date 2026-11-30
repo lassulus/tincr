@@ -40,6 +40,8 @@ class MainActivity : Activity() {
     private lateinit var peers: EditText
     private lateinit var idle: EditText
     private lateinit var message: TextView
+    private lateinit var hint: TextView
+    private lateinit var vpnSettings: Button
 
     // Outcome of the last import; wins over the status-derived hint.
     private var note: String? = null
@@ -54,7 +56,8 @@ class MainActivity : Activity() {
         override fun run() {
             val s = Status.query(ctl)
             val hasConfig = File(settings.dir, "tinc.conf").isFile
-            runOnUiThread { show(s, hasConfig) }
+            val lockdown = OnDemandService.lockdown
+            runOnUiThread { show(s, hasConfig, lockdown) }
             val steady = s == Status.Off || s == Status.Sleeping || s is Status.Connected
             bg.postDelayed(this, if (steady) POLL_STEADY_MS else POLL_FAST_MS)
         }
@@ -80,6 +83,15 @@ class MainActivity : Activity() {
             inputType = InputType.TYPE_CLASS_NUMBER
         }
         message = TextView(this)
+        hint = TextView(this).apply {
+            setPadding(0, pad, 0, 0)
+            visibility = View.GONE
+        }
+        vpnSettings = Button(this).apply {
+            text = "Open VPN settings"
+            visibility = View.GONE
+            setOnClickListener { startActivity(Intent(android.provider.Settings.ACTION_VPN_SETTINGS)) }
+        }
         val importButton = Button(this).apply {
             text = "Import config (zip)"
             setOnClickListener { pickZip() }
@@ -88,7 +100,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(pad, pad, pad, pad)
             listOf(
-                status, toggle, label("Peers to dial (closest wins)", pad), peers,
+                status, toggle, hint, vpnSettings, label("Peers to dial (closest wins)", pad), peers,
                 label("Idle timeout (minutes)", pad), idle, importButton, message,
             ).forEach { addView(it) }
         }
@@ -131,11 +143,20 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
-    private fun show(s: Status, hasConfig: Boolean) {
+    private fun show(s: Status, hasConfig: Boolean, lockdown: Boolean) {
         status.text = if (consentPending) "Waiting for VPN permission…" else s.label
         toggle.isChecked = consentPending || (s != Status.Off && s != Status.Stopping)
         message.text = note ?: OnDemandService.error ?: OnDemandService.notice
             ?: if (hasConfig) "" else "No config imported yet."
+        showHint(lockdown)
+    }
+
+    // Only the user can change it, in Android's VPN settings.
+    private fun showHint(lockdown: Boolean) {
+        hint.text = "Block connections without VPN is on: only the VPN's networks will work. " +
+            "Turn it off in VPN settings to keep the rest of your internet."
+        hint.visibility = if (lockdown) View.VISIBLE else View.GONE
+        vpnSettings.visibility = hint.visibility
     }
 
     // The service applies start/stop asynchronously; look again shortly.
