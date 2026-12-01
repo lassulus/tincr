@@ -11,9 +11,12 @@
 //!   not an identity — return all host-prefix subnets.
 //! - **PTR** for `*.in-addr.arpa` / `*.ip6.arpa`: reverse-lookup in
 //!   the subnet tree so `who`/`journalctl` show node names.
-//! - **NXDOMAIN otherwise.** No forwarding to real resolvers; split-DNS via
-//!   systemd-resolved (`~suffix` routing-only domain) means the OS
-//!   only sends our suffix here.
+//! - **NXDOMAIN otherwise**, unless `DNSForward` is set: then queries
+//!   for other names (see [`owns`]) are relayed over UDP to those
+//!   servers and the answer comes back from `DNSAddress`. For OSes
+//!   without split DNS (Android sends every lookup to the VPN's DNS
+//!   server); with systemd-resolved's `~suffix` routing-only domain
+//!   only our suffix arrives here.
 //!
 //! OS integration is `tinc-up`'s job (`resolvectl dns/domain`).
 //!
@@ -24,12 +27,12 @@
 #![forbid(unsafe_code)]
 
 use std::collections::HashMap;
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use zerocopy::IntoBytes;
 
-use crate::packet::ETH_P_IP;
 use crate::packet::len_u16;
+use crate::packet::{ETH_P_IP, ethertype};
 use crate::packet::{Ipv4Hdr, Ipv4Pseudo, Ipv6Hdr, Ipv6Pseudo, inet_checksum};
 use crate::subnet_tree::SubnetTree;
 use crate::wire::{array, be16};
@@ -56,6 +59,30 @@ pub(crate) struct DnsConfig {
     /// `Alias = <name>` lines from hosts/ files, lowercased alias →
     /// node name. Answered like the node name itself.
     pub aliases: HashMap<String, String>,
+    /// `DNSForward` upstreams for names the stub does not own. Empty =
+    /// NXDOMAIN for them. Replaced at runtime by the control request.
+    pub forward: Vec<SocketAddr>,
+}
+
+impl DnsConfig {
+    /// Replace the `DNSForward` upstreams. On `Err(value)`, the first value
+    /// that is not an `IP[:port]` or is a `DNSAddress` itself (a forwarding
+    /// loop), nothing changes.
+    pub(crate) fn set_forward<S: AsRef<str>>(&mut self, values: &[S]) -> Result<(), String> {
+        let mut forward = Vec::with_capacity(values.len());
+        for v in values {
+            let v = v.as_ref();
+            let addr = parse_upstream(v)
+                .filter(|a| match a.ip() {
+                    IpAddr::V4(ip) => Some(ip) != self.dns_addr4,
+                    IpAddr::V6(ip) => Some(ip) != self.dns_addr6,
+                })
+                .ok_or_else(|| v.to_owned())?;
+            forward.push(addr);
+        }
+        self.forward = forward;
+        Ok(())
+    }
 }
 
 // Wire constants (RFC 1035).
@@ -114,6 +141,69 @@ pub(crate) fn match_v4(data: &[u8], dns_addr: Ipv4Addr) -> Option<(Ipv4Addr, u16
         return None;
     }
     Some((src, sport, data.get(ETHER_SIZE + IP4_SIZE + UDP_SIZE..)?))
+}
+
+/// Who sent a query to `DNSAddress`, and to which of its addresses.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Client {
+    V4 {
+        dns: Ipv4Addr,
+        src: Ipv4Addr,
+        sport: u16,
+    },
+    V6 {
+        dns: Ipv6Addr,
+        src: Ipv6Addr,
+        sport: u16,
+    },
+}
+
+impl Client {
+    /// `reply` as a frame from `DNSAddress:53` back to the client.
+    /// `original` supplies the (swapped) MACs; its first 14 bytes suffice.
+    #[must_use]
+    pub(crate) fn wrap(&self, original: &[u8], reply: &[u8]) -> Vec<u8> {
+        match self {
+            Self::V4 { dns, src, sport } => wrap_v4(original, reply, *dns, *src, *sport),
+            Self::V6 { dns, src, sport } => wrap_v6(original, reply, dns, src, *sport),
+        }
+    }
+}
+
+/// [`match_v4`] or [`match_v6`] against whichever `DNSAddress`es are set.
+#[must_use]
+pub(crate) fn match_query<'a>(data: &'a [u8], cfg: &DnsConfig) -> Option<(Client, &'a [u8])> {
+    if let Some(dns) = cfg.dns_addr4
+        && let Some((src, sport, q)) = match_v4(data, dns)
+    {
+        return Some((Client::V4 { dns, src, sport }, q));
+    }
+    let dns = cfg.dns_addr6?;
+    let (src, sport, q) = match_v6(data, &dns)?;
+    Some((Client::V6 { dns, src, sport }, q))
+}
+
+/// Whether a frame is addressed to a `DNSAddress`, any protocol or port.
+/// Such packets never wake an `OnDemand` daemon: the stub is local.
+#[must_use]
+pub(crate) fn to_dns_addr(data: &[u8], cfg: &DnsConfig) -> bool {
+    match ethertype(data) {
+        Some(ETH_P_IP) => cfg
+            .dns_addr4
+            .is_some_and(|a| array::<4>(data, ETHER_SIZE + 16).is_some_and(|d| *d == a.octets())),
+        Some(ETH_P_IPV6) => cfg
+            .dns_addr6
+            .is_some_and(|a| array::<16>(data, ETHER_SIZE + 24).is_some_and(|d| *d == a.octets())),
+        _ => false,
+    }
+}
+
+/// A `DNSForward` value: `IP` (port 53), `IP:port` or `[IPv6]:port`.
+#[must_use]
+pub(crate) fn parse_upstream(s: &str) -> Option<SocketAddr> {
+    s.parse()
+        .ok()
+        .or_else(|| s.parse::<IpAddr>().ok().map(|ip| SocketAddr::new(ip, 53)))
 }
 
 /// IPv6 equivalent of [`match_v4`]. Only matches with no extension
@@ -453,7 +543,19 @@ pub(crate) fn answer(
 /// PTR: arpa qname → owner of the exact /32 or /128. Unlike the A/AAAA
 /// path, no `cfg.suffix` strip — the arpa namespace is its own thing.
 fn answer_ptr(q: &ParsedQuery<'_>, cfg: &DnsConfig, subnets: &SubnetTree) -> Vec<u8> {
-    let owner = if let Some(ip) = parse_ptr_v4(&q.qname) {
+    let Some(owner) = ptr_owner(&q.qname, subnets) else {
+        return build_error(q.id, q.rd, RCODE_NXDOMAIN, q.qname_wire, q.qtype);
+    };
+    // RDATA is the wire-encoded `<owner>.<suffix>.`
+    let target = format!("{owner}.{}", cfg.suffix);
+    let rdata = encode_name(&target);
+    let rr = build_rr(q.qname_wire, TYPE_PTR, &rdata);
+    build_response(q.id, q.rd, 0, q.qname_wire, TYPE_PTR, &[rr])
+}
+
+/// Lowercased owner of the exact /32 or /128 an arpa `qname` names.
+fn ptr_owner(qname: &str, subnets: &SubnetTree) -> Option<String> {
+    let owner = if let Some(ip) = parse_ptr_v4(qname) {
         // Reverse: lookup the EXACT /32 in the tree. `lookup_
         // ipv4` does longest-prefix-match, which would let a /24
         // answer for any host in it — wrong for PTR. Filter the
@@ -467,7 +569,7 @@ fn answer_ptr(q: &ParsedQuery<'_>, cfg: &DnsConfig, subnets: &SubnetTree) -> Vec
                 None
             }
         })
-    } else if let Some(ip) = parse_ptr_v6(&q.qname) {
+    } else if let Some(ip) = parse_ptr_v6(qname) {
         subnets.lookup_ipv6(&ip, |_| true).and_then(|(s, o)| {
             if let Subnet::V6 { prefix: 128, .. } = s {
                 o
@@ -478,14 +580,26 @@ fn answer_ptr(q: &ParsedQuery<'_>, cfg: &DnsConfig, subnets: &SubnetTree) -> Vec
     } else {
         None
     };
-    let Some(owner) = owner else {
-        return build_error(q.id, q.rd, RCODE_NXDOMAIN, q.qname_wire, q.qtype);
+    owner.map(str::to_ascii_lowercase)
+}
+
+/// Whether the stub answers this query itself instead of forwarding it
+/// to `DNSForward`: a name at or under the suffix, a PTR for an address
+/// a node owns, or anything [`answer`] errors on or drops.
+#[must_use]
+pub(crate) fn owns(dns: &[u8], cfg: &DnsConfig, subnets: &SubnetTree) -> bool {
+    let Some(Ok(q)) = parse_query(dns) else {
+        return true;
     };
-    // RDATA is the wire-encoded `<owner>.<suffix>.`
-    let target = format!("{}.{}", owner.to_ascii_lowercase(), cfg.suffix);
-    let rdata = encode_name(&target);
-    let rr = build_rr(q.qname_wire, TYPE_PTR, &rdata);
-    build_response(q.id, q.rd, 0, q.qname_wire, TYPE_PTR, &[rr])
+    let under_suffix = q
+        .qname
+        .len()
+        .checked_sub(cfg.suffix.len())
+        .and_then(|cut| Some((q.qname.get(..cut)?, q.qname.get(cut..)?)))
+        .is_some_and(|(head, tail)| {
+            tail.eq_ignore_ascii_case(&cfg.suffix) && (head.is_empty() || head.ends_with('.'))
+        });
+    under_suffix || (q.qtype == TYPE_PTR && ptr_owner(&q.qname, subnets).is_some())
 }
 
 /// One Resource Record. NAME echoed verbatim (wire format) — no
@@ -681,6 +795,7 @@ mod tests {
             dns_addr6: None,
             suffix: "tinc.internal".into(),
             aliases: HashMap::new(),
+            forward: Vec::new(),
         }
     }
 
@@ -968,6 +1083,49 @@ mod tests {
             u16::from_be_bytes([resp[2], resp[3]]) & 0x0F,
             RCODE_NXDOMAIN
         );
+    }
+
+    /// What stays local with `DNSForward` set: the suffix zone and PTRs of
+    /// host subnets. Everything else goes upstream.
+    #[test]
+    fn owns_suffix_and_host_ptrs_only() {
+        let mut t = SubnetTree::new();
+        t.add(sn("10.0.0.5"), "alice".into());
+        t.add(sn("10.1.0.0/24"), "bob".into());
+        let c = cfg();
+        let owns = |name: &str, qtype| owns(&mk_query(name, qtype), &c, &t);
+        assert!(owns("alice.tinc.internal", TYPE_A));
+        assert!(owns("Nobody.TINC.internal", TYPE_AAAA));
+        assert!(owns("tinc.internal", TYPE_A));
+        assert!(owns("x.alice.tinc.internal", 65));
+        assert!(owns("5.0.0.10.in-addr.arpa", TYPE_PTR));
+        assert!(!owns("example.com", TYPE_A));
+        assert!(!owns("eviltinc.internal", TYPE_A));
+        assert!(!owns("5.0.1.10.in-addr.arpa", TYPE_PTR));
+        assert!(!owns("8.8.8.8.in-addr.arpa", TYPE_PTR));
+        // Unparseable: answered (FORMERR) or dropped locally, never relayed.
+        assert!(super::owns(&[0x12, 0x34, 0x01, 0x00, 0, 2], &c, &t));
+    }
+
+    #[test]
+    fn parse_upstream_forms() {
+        assert_eq!(
+            parse_upstream("192.0.2.1"),
+            Some("192.0.2.1:53".parse().unwrap())
+        );
+        assert_eq!(
+            parse_upstream("192.0.2.1:5353"),
+            Some("192.0.2.1:5353".parse().unwrap())
+        );
+        assert_eq!(
+            parse_upstream("2001:db8::1"),
+            Some("[2001:db8::1]:53".parse().unwrap())
+        );
+        assert_eq!(
+            parse_upstream("[2001:db8::1]:54"),
+            Some("[2001:db8::1]:54".parse().unwrap())
+        );
+        assert_eq!(parse_upstream("resolver"), None);
     }
 
     #[test]

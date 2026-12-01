@@ -49,6 +49,7 @@ use crate::shard::runtime::{ShardRuntime, resolve as resolve_shards};
 use crate::subnet_tree::SubnetTree;
 
 use super::DataPlane;
+use super::dns_forward::DnsForward;
 use super::intervals::HOUSEKEEP_SWEEP;
 use super::intervals::PERIODIC_TICK;
 use super::ondemand::OnDemand;
@@ -524,12 +525,23 @@ fn load_dns_config(
             if !aliases.is_empty() {
                 log::info!(target: "tincd::dns", "{} aliases loaded", aliases.len());
             }
-            Ok(Some(DnsConfig {
+            let mut cfg = DnsConfig {
                 dns_addr4: a4,
                 dns_addr6: a6,
                 suffix,
                 aliases,
-            }))
+                forward: Vec::new(),
+            };
+            let forward: Vec<&str> = config
+                .lookup("DNSForward")
+                .map(tinc_conf::Entry::get_str)
+                .collect();
+            cfg.set_forward(&forward).map_err(|bad| {
+                SetupError::Config(format!(
+                    "DNSForward = {bad}: not an IP[:port] other than DNSAddress"
+                ))
+            })?;
+            Ok(Some(cfg))
         }
         (true, None) => Err(SetupError::Config(
             "DNSAddress set but DNSSuffix missing".into(),
@@ -949,6 +961,7 @@ impl Daemon {
             mac_cap_warned: false,
             age_subnets_timer: None,
             dns,
+            dns_fwd: DnsForward::default(),
             settings,
             // Set true by `device_enable()` after this struct is
             // built (when `!device_standby`); else false until the
