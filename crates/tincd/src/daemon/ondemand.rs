@@ -3,10 +3,12 @@
 //! keeps the first to ACK (the closest); data then goes direct over UDP as usual.
 //! Packets without a route or key yet are held and replayed. After `IdleTimeout`
 //! seconds in which the device initiated nothing, everything is closed and
-//! `epoll_wait` blocks.
+//! `epoll_wait` blocks. Peers dialling in while asleep are refused: a peer
+//! with an outgoing slot to us redials the moment we close it, which would
+//! otherwise wake us again right after every sleep.
 //!
-//! Wake and sleep lines log under [`LOG_TARGET`] so an embedder running at
-//! `warn` can still enable just these.
+//! Wake, sleep and refusal lines log under [`LOG_TARGET`] so an embedder
+//! running at `warn` can still enable just these.
 
 #![forbid(unsafe_code)]
 

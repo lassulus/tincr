@@ -4,7 +4,10 @@ Phase 1 (`OnDemand = yes`, `IdleTimeout`) makes an idle phone cost nothing:
 no meta connection, no timers, `epoll_wait` without timeout. The price is
 that traffic *towards* the phone fails while it sleeps: the phone is
 unreachable in the graph, so every other node answers packets for its
-subnets with ICMP net-unreachable locally.
+subnets with ICMP net-unreachable locally. A peer dialling the phone's
+listening port is refused while it sleeps; otherwise a peer with an
+outgoing slot to the phone would redial the moment the phone closes it
+and wake it right after every sleep.
 
 Phase 2 keeps one cheap connection open while the phone sleeps: a
 *doorbell* to a nearby relay that says "someone wants you". There is no

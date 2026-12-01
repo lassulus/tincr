@@ -195,6 +195,60 @@ fn ondemand_directed_unicast_keeps_awake() {
     assert!(!alice_log.contains("going to sleep"), "{alice_log}");
 }
 
+/// Carol (think: a peer whose `AutoConnect` picked alice while she was
+/// awake) holds an outgoing slot to alice and redials the moment alice's
+/// idle close drops it. That redial must not wake alice; if it does, alice
+/// races her `ConnectTo` again and dials bob within a second of going to
+/// sleep, every `IdleTimeout`.
+#[test]
+fn ondemand_redial_after_idle_close_does_not_wake() {
+    let Some(netns) = enter_netns("ondemand::ondemand_redial_after_idle_close_does_not_wake")
+    else {
+        return;
+    };
+    let tmp = tmp!("ondemand-redial");
+    let mut pair = TunPair::new(netns, &tmp, "AutoConnect = no\n");
+    let mut carol = Node::new(tmp.path(), "carol", 0xCC).with_conf("AutoConnect = no\n");
+    pair.alice = pair.alice.with_conf("OnDemand = yes\nIdleTimeout = 5\n");
+    pair.bob.write_config(&pair.alice, false);
+    pair.bob.start();
+    pair.alice
+        .write_config_multi(&[&pair.bob, &carol], &[&pair.bob]);
+    pair.alice.start();
+    pair.netns.place_devices();
+
+    first_ping_ok(&pair.alice, &pair.bob);
+    carol.write_config(&pair.alice, true);
+    carol.start();
+    pair.alice
+        .wait_for_peer("carol", true, Duration::from_secs(5));
+
+    assert!(
+        try_poll(Duration::from_secs(15), || pair
+            .alice
+            .log()
+            .contains("going to sleep")
+            .then_some(()))
+        .is_some(),
+        "never idled out\n{}",
+        pair.alice.log()
+    );
+    // Carol redials within a second of the close; give her time.
+    thread::sleep(Duration::from_secs(4));
+    assert_eq!(peer_conns(&pair.alice), 0, "{}", pair.alice.log());
+    let carol_log = carol.stop();
+    let (alice_log, _) = pair.finish();
+    assert_eq!(
+        alice_log.matches("Waking up").count(),
+        1,
+        "woke again after the idle close\n{alice_log}\n=== carol ===\n{carol_log}"
+    );
+    assert!(
+        alice_log.contains("Refusing connection from"),
+        "carol never redialed\n{alice_log}\n=== carol ===\n{carol_log}"
+    );
+}
+
 /// Context switches of every thread of `pid`.
 fn ctx_switches(pid: i32) -> u64 {
     let mut total = 0;

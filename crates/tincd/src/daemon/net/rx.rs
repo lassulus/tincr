@@ -1,4 +1,5 @@
 use super::super::Daemon;
+use super::super::ondemand::LOG_TARGET as ONDEMAND_LOG;
 use super::{PUNT_DRAIN_CAP, UDP_RX_BATCH, UDP_RX_BUFSZ, UdpRxBatch, ss_to_std};
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 use nix::sys::socket::{SockaddrStorage as NixSS, recvfrom};
@@ -85,6 +86,16 @@ impl Daemon {
             return; // `sock` drops → close
         }
 
+        // An `OnDemand` daemon wakes only for its own device's traffic. A
+        // peer holding an outgoing slot to us (its `AutoConnect` picked us
+        // while awake) redials the moment our idle close drops it; waking
+        // for that would undo every sleep.
+        if self.ondemand.as_ref().is_some_and(|od| od.asleep) {
+            log::info!(target: ONDEMAND_LOG,
+                       "Refusing connection from {peer}: asleep");
+            return; // `sock` drops → close
+        }
+
         // Checked after accept: refusing to accept would busy-loop
         // LT epoll. accept+close is cheap; the SPTPS state isn't.
         if self.pending_meta >= MAX_PENDING_META {
@@ -135,8 +146,6 @@ impl Daemon {
             }
             self.pending_meta += 1;
             log::info!(target: "tincd::conn", "Connection from {peer}");
-            // Its handshake needs the ping sweep's auth timeout.
-            self.ondemand_wake(&format!("incoming connection from {peer}"));
         }
     }
 
