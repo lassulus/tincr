@@ -65,15 +65,17 @@ fn first_ping_ok(alice: &Node, bob: &Node) {
 }
 
 fn ondemand_pair(netns: NetNs, tmp: &TmpGuard) -> TunPair {
-    ondemand_pair_with(netns, tmp, "")
+    ondemand_pair_with(netns, tmp, "", "")
 }
 
-fn ondemand_pair_with(netns: NetNs, tmp: &TmpGuard, alice_conf: &str) -> TunPair {
+/// `alice_conf` goes into alice's tinc.conf, `bob_host` into hosts/bob.
+fn ondemand_pair_with(netns: NetNs, tmp: &TmpGuard, alice_conf: &str, bob_host: &str) -> TunPair {
     let mut pair = TunPair::new(netns, tmp, "AutoConnect = no\n");
     pair.alice = pair
         .alice
         .with_conf("OnDemand = yes\nIdleTimeout = 3\n")
         .with_conf(alice_conf);
+    pair.bob = pair.bob.with_host_conf(bob_host);
     pair.bob.write_config(&pair.alice, false);
     pair.bob.start();
     pair.alice.write_config(&pair.bob, true);
@@ -103,13 +105,14 @@ fn fake_resolver() -> u16 {
 }
 
 /// Alice with the DNS stub for `*.mesh`, forwarding the rest to
-/// [`fake_resolver`].
+/// [`fake_resolver`]. Her hosts/bob names his address, as real ones do.
 fn dns_pair(netns: NetNs, tmp: &TmpGuard) -> TunPair {
     let port = fake_resolver();
     ondemand_pair_with(
         netns,
         tmp,
         &format!("DNSAddress = {DNS_ADDR}\nDNSSuffix = mesh\nDNSForward = 127.0.0.1:{port}\n"),
+        "Subnet = 10.42.0.2/32\n",
     )
 }
 
@@ -135,9 +138,9 @@ fn dns_ask(name: &str, want: [u8; 4], alice: &Node) {
     assert_eq!(a[n - 4..], want, "address for {name}");
 }
 
-/// Asleep, alice answers her own name and forwards a foreign one
-/// without waking. A TCP retry to `DNSAddress` (unsupported) fails and
-/// does not wake her either.
+/// Asleep, alice answers her own name and bob's (from hosts/bob: she has
+/// not met him) and forwards a foreign one without waking. A TCP retry
+/// to `DNSAddress` (unsupported) fails and does not wake her either.
 #[test]
 fn ondemand_dns_does_not_wake() {
     let Some(netns) = enter_netns("ondemand::ondemand_dns_does_not_wake") else {
@@ -148,6 +151,7 @@ fn ondemand_dns_does_not_wake() {
     thread::sleep(Duration::from_secs(1));
 
     dns_ask("alice.mesh", [10, 42, 0, 1], &pair.alice);
+    dns_ask("bob.mesh", [10, 42, 0, 2], &pair.alice);
     dns_ask("example.com", [192, 0, 2, 7], &pair.alice);
     let addr: SocketAddr = format!("{DNS_ADDR}:53").parse().unwrap();
     assert!(TcpStream::connect_timeout(&addr, Duration::from_secs(2)).is_err());

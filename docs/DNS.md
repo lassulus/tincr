@@ -57,7 +57,10 @@ hooks can pick them up.
 
 - **A / AAAA** for `<node>.<suffix>`. Returns every host-prefix
   `Subnet=` the node advertises (every `/32` v4 or `/128` v6).
-  Multi-homed nodes get multiple records.
+  Multi-homed nodes get multiple records. A node the daemon has not
+  learned about from the mesh yet (an `OnDemand` daemon asleep since
+  start knows no peers) is answered from the host-prefix `Subnet =`
+  lines of its `hosts/` file.
 - **PTR** for `*.in-addr.arpa` / `*.ip6.arpa`. The exact IP is
   looked up in the subnet tree and the owning node's name is
   returned. This makes `who`, `last`, and `journalctl` show node

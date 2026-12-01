@@ -8,7 +8,8 @@
 //! Answers:
 //! - **A / AAAA** for `<node>.<suffix>`: every `/32` (v4) or `/128`
 //!   (v6) the node advertises. A `Subnet=10.0.0.0/24` is a route,
-//!   not an identity — return all host-prefix subnets.
+//!   not an identity — return all host-prefix subnets. Nodes not in the
+//!   live tree yet are answered from their hosts/ file.
 //! - **PTR** for `*.in-addr.arpa` / `*.ip6.arpa`: reverse-lookup in
 //!   the subnet tree so `who`/`journalctl` show node names.
 //! - **NXDOMAIN otherwise**, unless `DNSForward` is set: then queries
@@ -62,6 +63,9 @@ pub(crate) struct DnsConfig {
     /// `DNSForward` upstreams for names the stub does not own. Empty =
     /// NXDOMAIN for them. Replaced at runtime by the control request.
     pub forward: Vec<SocketAddr>,
+    /// Host-prefix `Subnet =` lines from hosts/ files, lowercased node →
+    /// subnets. Answers for nodes not (yet) in the live subnet tree.
+    pub hosts: HashMap<String, Vec<Subnet>>,
 }
 
 impl DnsConfig {
@@ -459,63 +463,38 @@ pub(crate) fn answer(
             ));
         }
         let node = cfg.aliases.get(node).map_or(node, String::as_str);
-        // Walk the subnet tree, collect host-prefix subnets owned by
-        // `node`. Case-insensitive owner compare: tinc names are
-        // case-preserved on disk but `check_id` allows both, and the
-        // lowercased qname won't match `Alice` otherwise.
+        // Host-prefix subnets of `node` in the live tree; for a node the graph
+        // has not shown (an `OnDemand` daemon asleep since start knows no
+        // peers), the ones in its hosts/ file. Case-insensitive owner compare:
+        // tinc names are case-preserved on disk but `check_id` allows both,
+        // and the lowercased qname won't match `Alice` otherwise.
+        let mut seen = false;
         let mut answers: Vec<Vec<u8>> = Vec::new();
         for (subnet, owner) in subnets.iter() {
-            if !owner.eq_ignore_ascii_case(node) {
-                continue;
+            if owner.eq_ignore_ascii_case(node) {
+                seen = true;
+                answers.extend(host_rr(&q, subnet));
             }
-            match (q.qtype, subnet) {
-                (
-                    TYPE_A,
-                    Subnet::V4 {
-                        addr, prefix: 32, ..
-                    },
-                ) => {
-                    answers.push(build_rr(q.qname_wire, TYPE_A, &addr.octets()));
-                }
-                (
-                    TYPE_AAAA,
-                    Subnet::V6 {
-                        addr, prefix: 128, ..
-                    },
-                ) => {
-                    answers.push(build_rr(q.qname_wire, TYPE_AAAA, &addr.octets()));
-                }
-                _ => {}
-            }
+        }
+        if !seen && let Some(own) = cfg.hosts.get(&node.to_ascii_lowercase()) {
+            seen = true;
+            answers.extend(own.iter().filter_map(|s| host_rr(&q, s)));
         }
         // Name found but no record of the requested type is NOERROR/ANCOUNT=0 (RFC
         // 2308 NODATA), not NXDOMAIN; resolvers cache the two differently. Node
         // existence isn't tracked apart from subnets, so approximate: NXDOMAIN if the
-        // node has no subnets at all, NODATA otherwise.
-        if answers.is_empty() {
-            // Second walk to distinguish NX from NODATA: did we see
-            // the node at all (any subnet, any family)? Compare
-            // against `myname` too — we have no subnets of our own
-            // until tinc-up runs and a peer ADD_SUBNETs us, but `dig
-            // <myname>` should still NODATA not NX.
-            let exists = node.eq_ignore_ascii_case(myname)
-                || subnets
-                    .iter()
-                    .any(|(_, owner)| owner.eq_ignore_ascii_case(node));
-            let rcode = if exists { 0 } else { RCODE_NXDOMAIN };
-            return Some(build_response(
-                q.id,
-                q.rd,
-                rcode,
-                q.qname_wire,
-                q.qtype,
-                &[],
-            ));
-        }
+        // node has no subnets at all, NODATA otherwise. `myname` exists even
+        // before tinc-up runs and a peer ADD_SUBNETs us: `dig <myname>` NODATA.
+        let exists = seen || node.eq_ignore_ascii_case(myname);
+        let rcode = if answers.is_empty() && !exists {
+            RCODE_NXDOMAIN
+        } else {
+            0
+        };
         return Some(build_response(
             q.id,
             q.rd,
-            0,
+            rcode,
             q.qname_wire,
             q.qtype,
             &answers,
@@ -538,6 +517,25 @@ pub(crate) fn answer(
         q.qname_wire,
         q.qtype,
     ))
+}
+
+/// The A or AAAA record `q` asks for, if `subnet` is a host route of that family.
+fn host_rr(q: &ParsedQuery<'_>, subnet: &Subnet) -> Option<Vec<u8>> {
+    match (q.qtype, subnet) {
+        (
+            TYPE_A,
+            Subnet::V4 {
+                addr, prefix: 32, ..
+            },
+        ) => Some(build_rr(q.qname_wire, TYPE_A, &addr.octets())),
+        (
+            TYPE_AAAA,
+            Subnet::V6 {
+                addr, prefix: 128, ..
+            },
+        ) => Some(build_rr(q.qname_wire, TYPE_AAAA, &addr.octets())),
+        _ => None,
+    }
 }
 
 /// PTR: arpa qname → owner of the exact /32 or /128. Unlike the A/AAAA
@@ -796,6 +794,7 @@ mod tests {
             suffix: "tinc.internal".into(),
             aliases: HashMap::new(),
             forward: Vec::new(),
+            hosts: HashMap::new(),
         }
     }
 
@@ -1053,6 +1052,26 @@ mod tests {
         let q = mk_query("alice.tinc.internal", TYPE_A);
         let resp = answer(&q, &cfg(), &t, "myself").unwrap();
         assert_eq!(u16::from_be_bytes([resp[6], resp[7]]), 1);
+    }
+
+    /// A node the graph has not shown is answered from its hosts/ file; once
+    /// the live tree has it, the tree wins.
+    #[test]
+    fn answer_falls_back_to_hosts_file() {
+        let mut c = cfg();
+        c.hosts
+            .insert("bob".into(), vec![sn("10.0.0.9"), sn("10.0.0.0/24")]);
+        let q = mk_query("bob.tinc.internal", TYPE_A);
+
+        let resp = answer(&q, &c, &SubnetTree::new(), "myself").unwrap();
+        assert_eq!(u16::from_be_bytes([resp[6], resp[7]]), 1);
+        assert_eq!(&resp[resp.len() - 4..], &[10, 0, 0, 9]);
+
+        let mut t = SubnetTree::new();
+        t.add(sn("10.0.0.7"), "bob".into());
+        let resp = answer(&q, &c, &t, "myself").unwrap();
+        assert_eq!(u16::from_be_bytes([resp[6], resp[7]]), 1);
+        assert_eq!(&resp[resp.len() - 4..], &[10, 0, 0, 7]);
     }
 
     #[test]
