@@ -3,6 +3,7 @@ package io.thalheim.tincr.ondemand
 import android.content.Context
 import android.net.VpnService
 import android.os.ParcelFileDescriptor
+import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.ByteArrayInputStream
@@ -113,6 +114,10 @@ class OnDemandTest {
         File(phoneDir, "tinc.conf").apply {
             writeText(readLines().filterNot { it.startsWith("Port") }.joinToString("\n", postfix = "\n"))
         }
+        // In-mesh DNS: tincd answers *.mesh and forwards other names to the
+        // resolvers the app pushes (those of the network underneath).
+        File(phoneDir, "tinc.conf").appendText("DNSAddress = 10.243.0.53\nDNSSuffix = mesh\n")
+        File(phoneDir, "vpn.conf").appendText("dns 10.243.0.53\ndomain mesh\n")
         settings.peers = listOf("gate")
         settings.idleSeconds = 5
 
@@ -135,9 +140,16 @@ class OnDemandTest {
         poll(20_000, "shell traffic routed into the VPN") {
             shell("ip route get 10.243.1.1").contains(" dev tun")
         }
-        // One packet must wake tincd and survive until the tunnel is up.
-        val ping = shell("ping -c 1 -W 10 10.243.1.1")
-        assertTrue("$ping\n${diag()}", ping.contains(" 1 received"))
+        // Lookups do not wake tincd. Forwarded ones are not checked: the
+        // emulator in the Nix sandbox has no network.
+        val web = shell("ping -c 1 -W 2 example.com")
+        Log.i("OnDemandTest", "forwarded lookup: $web")
+        Thread.sleep(1_000)
+        assertEquals(diag(), Status.Sleeping, status())
+        // gate.mesh resolves from hosts/gate while asleep, and that one packet
+        // must wake tincd and survive until the tunnel is up.
+        val ping = shell("ping -c 1 -W 10 gate.mesh")
+        assertTrue("$ping\n${diag()}", ping.contains("(10.243.1.1)") && ping.contains(" 1 received"))
         poll(5_000, "Connected to gate") { status() == Status.Connected("gate") }
         poll(30_000, "Sleeping after idle timeout") { status() == Status.Sleeping }
 

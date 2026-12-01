@@ -110,12 +110,12 @@ With `OnDemand = yes`, DNS never wakes a sleeping daemon or keeps it
 awake: no packet to `DNSAddress`, answered, forwarded or otherwise,
 counts as traffic. The connection that follows a lookup does.
 
-Android's Private DNS (DNS over TLS, on "Automatic" by default) may
-bypass all of this: the system then talks TLS on port 853 to the
-VPN's DNS address or a named provider, neither of which the stub
-speaks. With a named provider mesh names do not resolve; set Private
-DNS to "Off" (or keep "Automatic", which falls back to plain DNS when
-port 853 fails).
+Android's Private DNS (DNS over TLS): "Automatic", the default, and
+"Off" work; the stub speaks no TLS, and the system uses plain DNS.
+With a named provider ("Private DNS provider hostname") Android sends
+the VPN's lookups over TLS to that provider, not to the stub; on an
+emulator whose VPN routes only the mesh this left the VPN network
+marked "PrivateDnsBroken" and no name resolved, mesh or not.
 
 ## OS integration
 

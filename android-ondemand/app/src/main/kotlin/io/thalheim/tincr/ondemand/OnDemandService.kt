@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.drawable.Icon
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
@@ -27,6 +28,8 @@ class OnDemandService : VpnService() {
         private const val TAG = "tincr-ondemand"
         private const val CHANNEL = "vpn"
         private val worker = Executors.newSingleThreadExecutor()
+        // DNSForward updates for tincd, applied in order.
+        private val dnsPusher = Executors.newSingleThreadExecutor()
 
         @Volatile
         var running = false
@@ -173,12 +176,18 @@ class OnDemandService : VpnService() {
             }
             .establish()
 
-    // On network change let tincd redial past its backoff; a no-op while it sleeps.
+    // On network change let tincd redial past its backoff (a no-op while it
+    // sleeps) and forward DNS to the new network's resolvers.
     private fun watchNetwork(dir: File) {
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 thread(name = "tincr-retry") { TincCtl(dir).use { it.request(TincCtl.REQ_RETRY) } }
+                pushDns(dir)
             }
+
+            override fun onLinkPropertiesChanged(network: Network, lp: LinkProperties) = pushDns(dir)
+
+            override fun onLost(network: Network) = pushDns(dir)
         }
         getSystemService(ConnectivityManager::class.java).registerNetworkCallback(
             NetworkRequest.Builder()
@@ -188,6 +197,20 @@ class OnDemandService : VpnService() {
             cb,
         )
         netCallback = cb
+    }
+
+    // The VPN gets every lookup of the phone (no split DNS); tincd answers its
+    // DNSSuffix and forwards the rest to the resolvers of the network below.
+    // Our UID bypasses the VPN, so our default network is that one. Link-local
+    // servers are skipped: tincd takes no scope id. A no-op without DNSAddress.
+    private fun pushDns(dir: File) {
+        val cm = getSystemService(ConnectivityManager::class.java)
+        dnsPusher.execute {
+            val servers = cm.getLinkProperties(cm.activeNetwork)?.dnsServers.orEmpty()
+                .filterNot { it.isLinkLocalAddress }
+                .mapNotNull { it.hostAddress }
+            TincCtl(dir).use { it.request(TincCtl.REQ_DNS_FORWARD, *servers.toTypedArray()) }
+        }
     }
 
     // The one way off: UI, notification action, revoke and tincd death.
