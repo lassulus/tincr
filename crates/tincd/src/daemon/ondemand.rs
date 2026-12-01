@@ -4,6 +4,9 @@
 //! Packets without a route or key yet are held and replayed. After `IdleTimeout`
 //! seconds in which the device initiated nothing, everything is closed and
 //! `epoll_wait` blocks.
+//!
+//! Wake and sleep lines log under [`LOG_TARGET`] so an embedder running at
+//! `warn` can still enable just these.
 
 #![forbid(unsafe_code)]
 
@@ -22,8 +25,12 @@ use crate::route_decide::RouteResult;
 use crate::subnet_tree::SubnetTree;
 use crate::tunnel::TunnelState;
 use slotmap::SlotMap;
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::ops::Range;
 use tinc_proto::Subnet;
+
+/// Log target of the sleep/wake lines.
+pub(crate) const LOG_TARGET: &str = "tincd::ondemand";
 
 /// How long a packet waits for its route and tunnel key. Covers a meta
 /// handshake plus `REQ_KEY` over a slow mobile link; past it the packet
@@ -105,6 +112,74 @@ pub(crate) fn unicast(data: &[u8], subnets: &SubnetTree) -> bool {
     }
 }
 
+/// `TCP 10.0.0.1:40000 -> 10.0.0.2:22` for the wake log: what woke the daemon.
+pub(crate) fn describe(data: &[u8]) -> String {
+    let v6 = |r: Range<usize>| {
+        let b: [u8; 16] = data.get(r)?.try_into().ok()?;
+        Some(IpAddr::from(b))
+    };
+    let (src, dst, proto, l4) = match (ethertype(data), data.get(14..)) {
+        (
+            Some(ETH_P_IP),
+            Some(
+                &[
+                    vihl,
+                    _,
+                    _,
+                    _,
+                    _,
+                    _,
+                    _,
+                    _,
+                    _,
+                    proto,
+                    _,
+                    _,
+                    s0,
+                    s1,
+                    s2,
+                    s3,
+                    d0,
+                    d1,
+                    d2,
+                    d3,
+                    ..,
+                ],
+            ),
+        ) => (
+            IpAddr::from([s0, s1, s2, s3]),
+            IpAddr::from([d0, d1, d2, d3]),
+            proto,
+            14 + usize::from(vihl & 0x0f) * 4,
+        ),
+        (Some(ETH_P_IPV6), _) => match (data.get(20), v6(22..38), v6(38..54)) {
+            (Some(&nh), Some(src), Some(dst)) => (src, dst, nh, 54),
+            _ => return "truncated IPv6 frame".into(),
+        },
+        (other, _) => return format!("non-IP or truncated frame (ethertype {other:04x?})"),
+    };
+    let name = match proto {
+        1 => "ICMP",
+        6 => "TCP",
+        17 => "UDP",
+        58 => "ICMPv6",
+        _ => return format!("IP proto {proto} {src} -> {dst}"),
+    };
+    match data.get(l4..l4 + 4) {
+        Some(&[a, b, c, d]) if proto == 6 || proto == 17 => {
+            let sport = u16::from_be_bytes([a, b]);
+            let dport = u16::from_be_bytes([c, d]);
+            format!(
+                "{name} {} -> {}",
+                SocketAddr::new(src, sport),
+                SocketAddr::new(dst, dport)
+            )
+        }
+        Some(&[t, ..]) if proto == 1 || proto == 58 => format!("{name} {src} -> {dst} type {t}"),
+        _ => format!("{name} {src} -> {dst}"),
+    }
+}
+
 impl Daemon {
     /// Disarm the timers that would wake an idle daemon.
     pub(super) fn ondemand_disarm_timers(&mut self) {
@@ -123,7 +198,7 @@ impl Daemon {
         if !od.asleep {
             return;
         }
-        log::info!(target: "tincd", "Waking up: {why}");
+        log::info!(target: LOG_TARGET, "Waking up: {why}");
         od.asleep = false;
         od.woke_at = now;
         od.last_active = now;
@@ -200,7 +275,7 @@ impl Daemon {
             self.terminate(cid);
         }
         if let Some(c) = self.conns.get(id) {
-            log::info!(target: "tincd", "Using {} for meta traffic", c.name);
+            log::info!(target: LOG_TARGET, "Using {} for meta traffic", c.name);
         }
     }
 
@@ -226,7 +301,7 @@ impl Daemon {
     /// Close every peer connection, park the outgoing slots and disarm
     /// all timers. Control connections stay.
     fn ondemand_sleep(&mut self) {
-        log::info!(target: "tincd",
+        log::info!(target: LOG_TARGET,
                    "No traffic for {} seconds, going to sleep", self.settings.idle_timeout);
         // Asleep first: `terminate` must not re-race. Idle slots do
         // not redial; dropping a `Backoff` handle cancels its timer.
@@ -331,7 +406,7 @@ impl Daemon {
             return false;
         }
         if self.ondemand.as_ref().is_some_and(|od| od.asleep) {
-            self.ondemand_wake("packet from the device");
+            self.ondemand_wake(&format!("packet from the device: {}", describe(data)));
         }
         if let Some(od) = self.ondemand.as_mut() {
             od.note_activity();
@@ -443,5 +518,28 @@ mod tests {
         assert!(!unicast(&v6([0xfe, 0x80]), &t), "link-local");
         assert!(unicast(&v6([0xfe, 0xc0]), &t));
         assert!(!unicast(&v4([10, 0, 0, 1])[..20], &t), "truncated");
+    }
+
+    #[test]
+    fn describe_names_the_flow() {
+        let mut f = vec![0u8; 38];
+        f[12..14].copy_from_slice(&ETH_P_IP.to_be_bytes());
+        f[14] = 0x45;
+        f[23] = 6;
+        f[26..30].copy_from_slice(&[10, 243, 0, 113]);
+        f[30..34].copy_from_slice(&[10, 243, 0, 1]);
+        f[34..38].copy_from_slice(&[0xa1, 0xc1, 0, 22]);
+        assert_eq!(describe(&f), "TCP 10.243.0.113:41409 -> 10.243.0.1:22");
+        f[23] = 1;
+        f[34] = 8;
+        assert_eq!(describe(&f), "ICMP 10.243.0.113 -> 10.243.0.1 type 8");
+        let mut g = vec![0u8; 58];
+        g[12..14].copy_from_slice(&ETH_P_IPV6.to_be_bytes());
+        g[20] = 17;
+        g[37] = 1;
+        g[38] = 0x20;
+        g[39] = 0x01;
+        g[54..58].copy_from_slice(&[0x14, 0xe9, 0, 53]);
+        assert_eq!(describe(&g), "UDP [::1]:5353 -> [2001::]:53");
     }
 }

@@ -8,7 +8,8 @@ import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 // Runs libtincd.so in the foreground (-D) so it stays our child.
-// RUST_LOG=warn keeps it quiet; its output goes to logcat only.
+// RUST_LOG=warn keeps it quiet except for why it wakes and sleeps; its
+// output goes to logcat only.
 class Tincd(context: Context, private val dir: File) {
     private val binary = File(context.applicationInfo.nativeLibraryDir, "libtincd.so")
     private var process: Process? = null
@@ -28,7 +29,7 @@ class Tincd(context: Context, private val dir: File) {
                 "--pidfile", File(dir, "tincd.pid").absolutePath,
             ) + options.flatMap { listOf("-o", it) },
         ).redirectErrorStream(true)
-        pb.environment()["RUST_LOG"] = "warn"
+        pb.environment()["RUST_LOG"] = "warn,tincd::ondemand=info"
         val p = pb.start()
         process = p
         thread(name = "tincd-log", isDaemon = true) {
