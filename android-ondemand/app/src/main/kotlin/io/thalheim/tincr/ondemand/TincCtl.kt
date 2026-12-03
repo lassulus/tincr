@@ -18,8 +18,11 @@ class TincCtl(private val dir: File) : Closeable {
         const val REQ_DUMP_CONNECTIONS = 6
         const val REQ_RETRY = 10
         const val REQ_DNS_FORWARD = 17
+        // Acked 0 if tincd's doorbell stayed up since the previous call.
+        const val REQ_KEEPALIVE = 18
         private const val STATUS_ACTIVE = 1 shl 1
         private const val STATUS_CONTROL = 1 shl 9
+        private const val STATUS_DORMANT = 1 shl 20
     }
 
     private var sock: LocalSocket? = null
@@ -33,13 +36,18 @@ class TincCtl(private val dir: File) : Closeable {
         converse(req, args)?.lastOrNull()?.startsWith("18 $req 0") ?: false
 
     // Peer name -> active, null when the daemon does not answer. Rows are
-    // `18 6 NAME HOST port PORT OPTIONS FD STATUS`; control conns are skipped.
+    // `18 6 NAME HOST port PORT OPTIONS FD STATUS`; control conns and the
+    // doorbell a sleeping tincd keeps are skipped.
     fun connections(): Map<String, Boolean>? = converse(REQ_DUMP_CONNECTIONS)
         ?.map { it.split(' ') }
         ?.filter { it.size >= 9 }
         ?.mapNotNull { row ->
             val status = row[8].toIntOrNull(16) ?: return@mapNotNull null
-            if (status and STATUS_CONTROL != 0) null else row[2] to (status and STATUS_ACTIVE != 0)
+            if (status and (STATUS_CONTROL or STATUS_DORMANT) != 0) {
+                null
+            } else {
+                row[2] to (status and STATUS_ACTIVE != 0)
+            }
         }
         ?.toMap()
 
