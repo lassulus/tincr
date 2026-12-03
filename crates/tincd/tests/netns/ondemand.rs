@@ -28,19 +28,25 @@ fn lo_packets() -> u64 {
         .expect("lo tx_packets")
 }
 
-/// Peer rows in `dump connections` (control conns excluded).
+/// Peer rows in `dump connections` (control conns excluded); a dormant
+/// doorbell (status bit 20) does not count: it carries nothing.
 fn peer_conns(node: &Node) -> usize {
     node.ctl()
         .dump(6)
         .iter()
-        .filter(|row| {
-            row.strip_prefix("18 6 ")
-                .is_some_and(|b| !b.starts_with("<control>"))
+        .filter_map(|row| row.strip_prefix("18 6 "))
+        .filter(|b| !b.starts_with("<control>"))
+        .filter(|b| {
+            b.split_whitespace()
+                .last()
+                .and_then(|s| u32::from_str_radix(s, 16).ok())
+                .is_some_and(|status| status & (1 << 20) == 0)
         })
         .count()
 }
 
-/// `lo` stays silent for `secs` and alice holds no peer connection.
+/// `lo` stays silent for `secs` and alice holds no peer connection but
+/// a doorbell.
 fn assert_quiet(alice: &Node, secs: u64) {
     assert_eq!(peer_conns(alice), 0, "{}", alice.log());
     let before = lo_packets();
