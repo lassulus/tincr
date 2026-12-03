@@ -1,4 +1,6 @@
-# Waking a sleeping `OnDemand` node from outside (phase 2, design only)
+# Waking a sleeping `OnDemand` node from outside (phase 2)
+
+Implemented; §8 lists where the code differs from this design and why.
 
 Phase 1 (`OnDemand = yes`, `IdleTimeout`) makes an idle phone cost nothing:
 no meta connection, no timers, `epoll_wait` without timeout. The price is
@@ -72,9 +74,9 @@ changes. Any tincr node can serve as a relay by default (§2).
   connections (order of 100; each costs one socket, SPTPS state and a
   bounded hold queue). A configuration knob is added only if a real
   deployment needs one. When the limit is hit, the relay answers `DORMANT`
-  with a refusal and closes the connection. The phone tries the next
-  capable candidate in race order. If all refuse, it sleeps without a
-  doorbell and tries again on the next network change or backoff tick.
+  with a refusal, and the phone closes the connection (§8). The phone
+  tries the next capable candidate. If all refuse, it sleeps without a
+  doorbell and tries again on the next network change or keepalive.
 - **Relay behaviour for a dormant connection:**
   - no edge;
   - no gossip forwarded to it;
@@ -240,3 +242,68 @@ be added later as a second ring path on the relay.
      sleeper's network produces no `WAKE`.
    - Gossip churn on the relay produces only keepalive traffic on the
      dormant connection.
+
+## 8. As built
+
+Code: `crates/tincd/src/daemon/ondemand.rs` (sleeper),
+`crates/tincd/src/daemon/dormant.rs` (relay),
+`android-ondemand/.../Keepalive.kt` (app). Tests:
+`crates/tincd/tests/netns/doorbell.rs`. Where it differs from the above:
+
+- **The bit sticks only if both ends set it.** C tinc and tincr OR the
+  peer's `ACK` options into their own connection, and so into the edge
+  they gossip. An edge with the bit therefore does not say which end
+  announced it. A capable node keeps the bit on its connection only if
+  the peer set it too. A sleeper takes a node as capable if an edge pair
+  carries the bit in both directions (two capable ends), or if that
+  node's last `ACK` to the sleeper said so; the latter wins. Bit
+  `0x00800000`, recorded in `docs/COMPAT.md`.
+- **Who announces it.** Every tincr node in router mode except
+  `OnDemand` nodes, which close their connections when they sleep.
+- **Request numbers 66–68**, leaving room above C's `LAST = 24`, like
+  the punch sub-types (64, 65).
+- **A fresh doorbell never becomes active.** Asleep, the phone holds
+  back its `ACK` on a dialled connection until the peer's `ACK` arrives.
+  The first capable peer to answer wins the race and gets `DORMANT`
+  followed by the phone's `ACK`. The relay accepts `DORMANT` in place of
+  the next request before `ACK`, so it adds no edge and sends no state
+  dump. Losers, and peers whose `ACK` lacks the bit, are closed before
+  they see the phone's `ACK`.
+- **The relay answers every `DORMANT`**: `DORMANT 0` (held) or
+  `DORMANT 1` (refused). It does not close on refusal: a line queued
+  right before a close may never leave. The phone closes instead, and a
+  refused pre-`ACK` connection that stays open hits the relay's
+  authentication timeout.
+- **Limits.** 100 held doorbells per relay (debug builds read
+  `TINCD_MAX_DORMANT` so the netns test can fill one); per sleeper at
+  most 64 held packets, 128 KiB and 10 s; `WAKE` is repeated for new
+  traffic after 3 s without `AWAKE`; a held doorbell without a `PING`
+  for 2 h is closed.
+- **Late subnets.** A relay that learns a held sleeper's subnet only
+  after the doorbell arrived (it was restarted) stands in for it then.
+  A `DEL_SUBNET` for the sleeper withdraws the stand-in.
+- **Network change.** `REQ_RETRY` while asleep drops dials begun on the
+  old network, redials every capable `ConnectTo` peer including the
+  current relay, and the winner replaces the old doorbell (a relay
+  holding two doorbells of one sleeper keeps the newer).
+- **Keepalive.** `REQ_KEEPALIVE` (control request 18) sends one `PING`
+  on the doorbell and closes it if no `PONG` comes within
+  `PingTimeout`; without a doorbell it starts a race. It answers `1` if
+  a doorbell was lost since the previous call. The app runs it from a
+  `setAndAllowWhileIdle` alarm (no exact-alarm permission needed). The
+  interval starts at 25 min, halves on a loss (floor 9), and grows by a
+  quarter after three good rounds (ceiling 50, inside the relay's 2 h).
+  It is kept per transport and, on cellular, per carrier: the Wi-Fi SSID
+  needs the location permission. tincd itself arms no keepalive timer,
+  so a sleeper without the app (e.g. a laptop) relies on TCP closing and
+  on the relay's 2 h window.
+- **Wake lock.** The app holds a partial wake lock for 10 s whenever
+  tincd logs "Waking up", rather than until it reports a meta peer.
+- **Status.** A doorbell shows as bit 20 in `dump connections`; the app
+  counts a daemon with only a doorbell as sleeping.
+- **Incoming connections are still refused while asleep.** The doorbell
+  is dialled by the phone or parked on the connection it already has
+  (which may be one the peer dialled while the phone was awake), so the
+  refusal does not touch it.
+- **Not tested:** the near/far doorbell move (a single relay is redialled
+  instead) and gossip churn on the relay.
