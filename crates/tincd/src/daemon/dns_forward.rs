@@ -8,8 +8,9 @@
 //! answer from a current upstream whose ID is in flight goes back to
 //! the client from `DNSAddress`, with the client's ID. Later answers
 //! find no entry and are dropped. At most [`MAX_INFLIGHT`] entries,
-//! expired after [`TIMEOUT`] when the table is full; a lost query is
-//! the client's to retry.
+//! expired after [`TIMEOUT`]; a lost query is the client's to retry.
+//! Upstreams that miss the timeout are logged, at most once a minute
+//! each.
 //!
 //! No TCP: a truncated (TC) answer passes through as is, and the
 //! client's TCP retry to `DNSAddress` gets the normal route treatment
@@ -19,7 +20,9 @@
 //! daemon nor counts as activity.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::io;
+use std::mem;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::os::fd::AsFd;
 use std::time::{Duration, Instant};
@@ -40,6 +43,9 @@ const MAX_INFLIGHT: usize = 256;
 /// a bigger datagram would arrive cut and is dropped.
 const MAX_ANSWER: usize = 4096;
 
+/// Upstreams that missed [`TIMEOUT`] are logged at most this often each.
+const WARN_EVERY: Duration = Duration::from_mins(1);
+
 struct Pending {
     client: Client,
     /// The client's query ID.
@@ -47,6 +53,10 @@ struct Pending {
     /// Ethernet header of the query, for the reply's MACs.
     eth: [u8; 14],
     deadline: Instant,
+    /// Upstreams that have not answered yet. The entry lives until all
+    /// have or the deadline passes; only the first answer is relayed.
+    waiting: Vec<SocketAddr>,
+    answered: bool,
 }
 
 /// Forwarding state; idle (no sockets) until the first relayed query.
@@ -56,6 +66,39 @@ pub(crate) struct DnsForward {
     socks: [Option<UdpSocket>; 2],
     /// By the ID sent upstream.
     inflight: HashMap<u16, Pending>,
+    /// When each silent upstream was last logged.
+    warned: HashMap<SocketAddr, Instant>,
+}
+
+impl DnsForward {
+    /// Drop entries past their deadline and return the upstreams that
+    /// left one unanswered, each at most once per [`WARN_EVERY`]. Runs
+    /// when the next query is forwarded rather than on a timer, so a
+    /// sleeping `OnDemand` daemon keeps no timer armed for it.
+    fn expire(&mut self, now: Instant) -> Vec<SocketAddr> {
+        let mut silent = Vec::new();
+        self.inflight.retain(|_, p| {
+            if p.deadline > now {
+                return true;
+            }
+            for &up in &p.waiting {
+                if !silent.contains(&up) {
+                    silent.push(up);
+                }
+            }
+            false
+        });
+        self.warned
+            .retain(|_, t| now.saturating_duration_since(*t) < WARN_EVERY);
+        silent.retain(|up| match self.warned.entry(*up) {
+            Entry::Occupied(_) => false,
+            Entry::Vacant(v) => {
+                v.insert(now);
+                true
+            }
+        });
+        silent
+    }
 }
 
 impl Daemon {
@@ -68,10 +111,11 @@ impl Daemon {
         query: &[u8],
     ) {
         let now = self.timers.now();
-        let inflight = &mut self.dns_fwd.inflight;
-        if inflight.len() >= MAX_INFLIGHT {
-            inflight.retain(|_, p| p.deadline > now);
+        for up in self.dns_fwd.expire(now) {
+            log::warn!(target: "tincd::dns",
+                       "DNSForward upstream {up} did not answer within {}s", TIMEOUT.as_secs());
         }
+        let inflight = &mut self.dns_fwd.inflight;
         let (Some(&[a, b]), Some(&eth)) = (query.get(..2), array::<14>(frame, 0)) else {
             return;
         };
@@ -94,6 +138,8 @@ impl Daemon {
                 id: u16::from_be_bytes([a, b]),
                 eth,
                 deadline: now + TIMEOUT,
+                waiting: upstreams.to_vec(),
+                answered: false,
             },
         );
         let mut out = query.to_vec();
@@ -164,13 +210,23 @@ impl Daemon {
             if flags & 0x80 == 0 {
                 continue;
             }
-            let Some(p) = self.dns_fwd.inflight.remove(&u16::from_be_bytes([a, b])) else {
+            let id = u16::from_be_bytes([a, b]);
+            let Some(p) = self.dns_fwd.inflight.get_mut(&id) else {
                 continue;
             };
-            if let Some(h) = answer.get_mut(..2) {
-                h.copy_from_slice(&p.id.to_be_bytes());
+            p.waiting.retain(|&up| up != from);
+            let first = !mem::replace(&mut p.answered, true);
+            let (client, client_id, eth) = (p.client, p.id, p.eth);
+            if p.waiting.is_empty() {
+                self.dns_fwd.inflight.remove(&id);
             }
-            let frame = p.client.wrap(&p.eth, answer);
+            if !first {
+                continue;
+            }
+            if let Some(h) = answer.get_mut(..2) {
+                h.copy_from_slice(&client_id.to_be_bytes());
+            }
+            let frame = client.wrap(&eth, answer);
             log::debug!(target: "tincd::dns", "forwarded answer {len} bytes from {from}");
             if let Err(e) = self.device.write(&frame) {
                 log::debug!(target: "tincd::dns", "device write failed: {e}");
@@ -181,10 +237,67 @@ impl Daemon {
     /// `DNSForward` from the control socket. `None`: the stub is off.
     pub(super) fn set_dns_forward(&mut self, values: &[String]) -> Option<Result<(), String>> {
         let cfg = self.dns.as_mut()?;
+        let old = cfg.forward.clone();
         let r = cfg.set_forward(values);
-        if r.is_ok() {
-            log::info!(target: "tincd::dns", "DNSForward = {}", values.join(" "));
+        if r.is_ok() && cfg.forward != old {
+            let show = |l: &[SocketAddr]| {
+                if l.is_empty() {
+                    "(none)".to_owned()
+                } else {
+                    l.iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                }
+            };
+            log::info!(target: "tincd::dns",
+                       "DNSForward: {} -> {}", show(&old), show(&cfg.forward));
         }
         Some(r)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pending(deadline: Instant, waiting: &[SocketAddr]) -> Pending {
+        Pending {
+            client: Client::V4 {
+                dns: Ipv4Addr::new(10, 0, 0, 53),
+                src: Ipv4Addr::new(10, 0, 0, 1),
+                sport: 4000,
+            },
+            id: 1,
+            eth: [0; 14],
+            deadline,
+            waiting: waiting.to_vec(),
+            answered: false,
+        }
+    }
+
+    /// An upstream that left queries unanswered is reported once per
+    /// minute, however many queries it missed; one that answered is not.
+    #[test]
+    fn expire_reports_silent_upstreams_rate_limited() {
+        let dead: SocketAddr = "10.64.0.1:53".parse().unwrap();
+        let live: SocketAddr = "192.168.1.1:53".parse().unwrap();
+        let t0 = Instant::now();
+        let mut f = DnsForward::default();
+        f.inflight.insert(1, pending(t0 + TIMEOUT, &[dead]));
+        f.inflight.insert(2, pending(t0 + TIMEOUT, &[dead]));
+        // `live` answered this one already; `dead` did not.
+        f.inflight.insert(3, pending(t0 + 2 * TIMEOUT, &[dead]));
+
+        assert!(f.expire(t0).is_empty(), "nothing is due yet");
+        assert_eq!(f.expire(t0 + TIMEOUT), [dead]);
+        assert_eq!(f.inflight.len(), 1);
+        assert!(f.expire(t0 + 2 * TIMEOUT).is_empty(), "within the minute");
+        assert!(f.inflight.is_empty());
+
+        // Failing all the time still logs once a minute.
+        f.inflight
+            .insert(4, pending(t0 + WARN_EVERY + TIMEOUT, &[dead, live]));
+        assert_eq!(f.expire(t0 + WARN_EVERY + TIMEOUT), [dead, live]);
     }
 }

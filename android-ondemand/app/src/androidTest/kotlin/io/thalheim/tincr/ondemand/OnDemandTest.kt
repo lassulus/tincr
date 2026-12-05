@@ -130,6 +130,10 @@ class OnDemandTest {
         poll(10_000, "VPN consent") { VpnService.prepare(ctx) == null }
         OnDemandService.start(ctx)
         poll(20_000, "Sleeping after start") { status() == Status.Sleeping }
+        // The default-network callback hands tincd the resolvers right away.
+        poll(10_000, "DNS resolvers pushed on start") {
+            shell("logcat -d -s tincr-ondemand:I").contains("DNS resolvers for tincd (network ")
+        }
         val conf = File(phoneDir, "tinc.conf").readText()
         assertTrue(conf, conf.contains("OnDemand = yes\nIdleTimeout = 5\n"))
         // Android forbids binding tinc's default 655.

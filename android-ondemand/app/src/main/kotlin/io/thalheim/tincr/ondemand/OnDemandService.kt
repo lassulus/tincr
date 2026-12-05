@@ -10,8 +10,6 @@ import android.graphics.drawable.Icon
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
-import android.net.NetworkCapabilities
-import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
@@ -192,41 +190,48 @@ class OnDemandService : VpnService() {
             }
             .establish()
 
-    // On network change let tincd redial past its backoff (asleep, it moves its
-    // doorbell to the closest relay) and forward DNS to the new network's
-    // resolvers.
+    // Follows our default network, which is the one below the VPN (our UID
+    // bypasses it). When it changes, tincd redials past its backoff (asleep,
+    // it moves its doorbell to the closest relay) and forwards DNS to the new
+    // network's resolvers. A callback for all networks plus a read of
+    // activeNetwork missed cellular -> Wi-Fi: Wi-Fi's onAvailable comes before
+    // it becomes the default, cellular stays up, and the later switch raised
+    // no callback, so tincd kept the carrier's resolvers.
     private fun watchNetwork(dir: File) {
         val cb = object : ConnectivityManager.NetworkCallback() {
+            private var current: Network? = null
+
             override fun onAvailable(network: Network) {
+                current = network
                 thread(name = "tincr-retry") { TincCtl(dir).use { it.request(TincCtl.REQ_RETRY) } }
-                pushDns(dir)
             }
 
-            override fun onLinkPropertiesChanged(network: Network, lp: LinkProperties) = pushDns(dir)
+            // Follows every onAvailable, with this network's properties.
+            override fun onLinkPropertiesChanged(network: Network, lp: LinkProperties) =
+                pushDns(dir, "network $network", resolvers(lp))
 
-            override fun onLost(network: Network) = pushDns(dir)
+            override fun onLost(network: Network) {
+                if (network != current) return
+                current = null
+                pushDns(dir, "network $network lost", emptyList())
+            }
         }
-        getSystemService(ConnectivityManager::class.java).registerNetworkCallback(
-            NetworkRequest.Builder()
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-                .build(),
-            cb,
-        )
+        getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(cb)
         netCallback = cb
     }
 
+    // Link-local servers are skipped: tincd takes no scope id.
+    private fun resolvers(lp: LinkProperties): List<String> =
+        lp.dnsServers.filterNot { it.isLinkLocalAddress }.mapNotNull { it.hostAddress }
+
     // The VPN gets every lookup of the phone (no split DNS); tincd answers its
     // DNSSuffix and forwards the rest to the resolvers of the network below.
-    // Our UID bypasses the VPN, so our default network is that one. Link-local
-    // servers are skipped: tincd takes no scope id. A no-op without DNSAddress.
-    private fun pushDns(dir: File) {
-        val cm = getSystemService(ConnectivityManager::class.java)
+    // A no-op without DNSAddress.
+    private fun pushDns(dir: File, why: String, servers: List<String>) {
         dnsPusher.execute {
-            val servers = cm.getLinkProperties(cm.activeNetwork)?.dnsServers.orEmpty()
-                .filterNot { it.isLinkLocalAddress }
-                .mapNotNull { it.hostAddress }
-            TincCtl(dir).use { it.request(TincCtl.REQ_DNS_FORWARD, *servers.toTypedArray()) }
+            Log.i(TAG, "DNS resolvers for tincd ($why): ${servers.ifEmpty { listOf("none") }.joinToString(" ")}")
+            val ok = TincCtl(dir).use { it.request(TincCtl.REQ_DNS_FORWARD, *servers.toTypedArray()) }
+            if (!ok) Log.w(TAG, "tincd did not take the DNS resolvers (no DNSAddress, or not reachable)")
         }
     }
 
