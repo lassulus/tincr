@@ -427,13 +427,22 @@ impl Daemon {
 
     /// Whether `name` can hold our doorbell: its last `ACK` to us says
     /// so, or an edge pair in the graph carries `DOORBELL` both ways
-    /// (which only two capable ends produce, see `ConnOptions::DOORBELL`).
+    /// (which only two capable ends produce, see `ConnOptions::DOORBELL`),
+    /// or we know nothing about it yet.
     fn can_ring(&self, name: &str) -> bool {
         if let Some(&known) = self.ondemand.as_ref().and_then(|od| od.capable.get(name)) {
             return known;
         }
-        let Some(&nid) = self.node_ids.get(name) else {
-            return false;
+        // Not in the graph (we just started, or have only slept since):
+        // worth a dial, its ACK tells. In the graph, a capable node has an
+        // edge pair carrying `DOORBELL` both ways.
+        let Some(nid) = self
+            .node_ids
+            .get(name)
+            .copied()
+            .filter(|&n| !self.graph.node_edges(n).is_empty())
+        else {
+            return true;
         };
         let bit = ConnOptions::DOORBELL.bits();
         self.graph
@@ -449,9 +458,10 @@ impl Daemon {
     }
 
     /// Asleep and in want of a doorbell: dial the idle `ConnectTo` slots
-    /// of capable peers that have not refused. The first to answer the
-    /// handshake gets `DORMANT` ([`Self::ondemand_doorbell_ack`]).
-    fn ondemand_doorbell_race(&mut self) {
+    /// of peers that may be capable and have not refused. The first
+    /// capable one to answer the handshake gets `DORMANT`
+    /// ([`Self::ondemand_doorbell_ack`]). Also right after start.
+    pub(super) fn ondemand_doorbell_race(&mut self) {
         let Some(od) = self.ondemand.as_ref() else {
             return;
         };

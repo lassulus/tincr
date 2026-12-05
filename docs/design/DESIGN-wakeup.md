@@ -125,7 +125,8 @@ changes. Any tincr node can serve as a relay by default (§2).
   simply cannot wake the phone. They see it unreachable, as today, and
   nothing else breaks. A dormant node cannot make the relay claim foreign
   subnets: the relay re-announces only subnets that the graph already
-  attributed to that authenticated node.
+  attributed to that authenticated node, or that the relay's own
+  `hosts/` file grants it (§8).
 
 ## 4. Failure cases and keepalive
 
@@ -256,8 +257,13 @@ Code: `crates/tincd/src/daemon/ondemand.rs` (sleeper),
   announced it. A capable node keeps the bit on its connection only if
   the peer set it too. A sleeper takes a node as capable if an edge pair
   carries the bit in both directions (two capable ends), or if that
-  node's last `ACK` to the sleeper said so; the latter wins. Bit
-  `0x00800000`, recorded in `docs/COMPAT.md`.
+  node's last `ACK` to the sleeper said so; the latter wins. A
+  `ConnectTo` peer it knows nothing about yet (no `ACK`, no edges: right
+  after start) is dialled, and its `ACK` decides. Bit `0x00800000`,
+  recorded in `docs/COMPAT.md`.
+- **Doorbell from the start.** A freshly started sleeper races for a
+  doorbell at once, without waking, so it is reachable from outside
+  before its first own packet.
 - **Who announces it.** Every tincr node in router mode except
   `OnDemand` nodes, which close their connections when they sleep.
 - **Request numbers 66–68**, leaving room above C's `LAST = 24`, like
@@ -279,9 +285,14 @@ Code: `crates/tincd/src/daemon/ondemand.rs` (sleeper),
   most 64 held packets, 128 KiB and 10 s; `WAKE` is repeated for new
   traffic after 3 s without `AWAKE`; a held doorbell without a `PING`
   for 2 h is closed.
-- **Late subnets.** A relay that learns a held sleeper's subnet only
-  after the doorbell arrived (it was restarted) stands in for it then.
-  A `DEL_SUBNET` for the sleeper withdraws the stand-in.
+- **Which subnets.** The relay stands in for the subnets the graph
+  attributes to the sleeper plus the `Subnet` lines of its own
+  `hosts/SLEEPER` (operator configuration, trusted like with
+  `StrictSubnets`): a sleeper that was never active since the mesh came
+  up has gossiped nothing. Never what the sleeper itself claims. A relay
+  that learns a held sleeper's subnet only after the doorbell arrived (it
+  was restarted) stands in for it then. A `DEL_SUBNET` for the sleeper
+  withdraws the stand-in.
 - **Network change.** `REQ_RETRY` while asleep drops dials begun on the
   old network, redials every capable `ConnectTo` peer including the
   current relay, and the winner replaces the old doorbell (a relay

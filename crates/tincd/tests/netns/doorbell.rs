@@ -156,6 +156,59 @@ fn park_at_hub(pair: &TunPair, hub: &Node) {
     );
 }
 
+/// alice has just started and never sends anything. She parks a doorbell
+/// at hub right away, without waking, and hub stands in for the subnet
+/// its hosts/alice grants her (nobody has gossiped it: she was never
+/// active). bob's ping reaches her through it.
+#[test]
+fn doorbell_right_after_start() {
+    let Some(netns) = enter_netns("doorbell::doorbell_right_after_start") else {
+        return;
+    };
+    let tmp = tmp!("doorbell-start");
+    let mut pair = TunPair::new(netns, &tmp, QUIET);
+    sleepy(&mut pair, 3);
+    // As distributed host files do: hub's copy of hosts/alice has it.
+    pair.alice = pair.alice.with_host_conf("Subnet = 10.42.0.1/32\n");
+    let mut hub = relay(&tmp, "hub", 0xCE);
+    hub.write_config_multi(&[&pair.alice, &pair.bob], &[]);
+    hub.start();
+    pair.bob.write_config_multi(&[&pair.alice, &hub], &[&hub]);
+    pair.bob.start();
+    pair.bob.wait_for_peer("hub", true, Duration::from_secs(10));
+    pair.alice.write_config_multi(&[&pair.bob, &hub], &[&hub]);
+    pair.alice.start();
+    pair.netns.place_devices();
+    let all = [&pair.alice, &pair.bob, &hub];
+
+    wait_doorbell(&pair.alice, "hub", Duration::from_secs(10), &all);
+    let fallback = try_poll(Duration::from_secs(5), || {
+        has_subnet(&pair.bob.ctl().dump(5), "10.42.0.1#1010", "hub").then_some(())
+    });
+    assert!(
+        fallback.is_some(),
+        "{:?}\n{}",
+        pair.bob.ctl().dump(5),
+        logs(&all)
+    );
+    assert!(!pair.alice.log().contains("Waking up"), "{}", logs(&all));
+
+    let out = ping_from_bob(&["-c", "1", "-W", "10"], "10.42.0.1");
+    assert!(
+        out.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        logs(&all)
+    );
+    let alice_log = pair.alice.log();
+    assert_eq!(alice_log.matches("Waking up").count(), 1, "{}", logs(&all));
+    assert!(
+        alice_log.contains("Waking up: woken by relay hub"),
+        "{}",
+        logs(&all)
+    );
+}
+
 /// bob's first echo request to the sleeping alice is held at hub, wakes
 /// her through the doorbell and gets its reply.
 #[test]
@@ -308,10 +361,10 @@ fn doorbell_moves_on_retry() {
     let all = [&pair.alice, &pair.bob, &hub];
     assert_eq!(pair.alice.ctl().request(REQ_KEEPALIVE), 0, "{}", logs(&all));
 
+    let held = || hub.log().matches("Holding a doorbell for alice").count();
+    let before = held();
     assert_eq!(pair.alice.ctl().request(REQ_RETRY), 0);
-    let moved = try_poll(Duration::from_secs(10), || {
-        (hub.log().matches("Holding a doorbell for alice").count() == 2).then_some(())
-    });
+    let moved = try_poll(Duration::from_secs(10), || (held() > before).then_some(()));
     assert!(moved.is_some(), "{}", logs(&all));
     wait_doorbell(&pair.alice, "hub", Duration::from_secs(5), &all);
     assert!(

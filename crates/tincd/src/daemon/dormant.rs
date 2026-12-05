@@ -23,11 +23,12 @@ use std::time::{Duration, Instant};
 use tinc_proto::{Request, Subnet};
 
 use super::ondemand::{HOLD_TIMEOUT, LOG_TARGET, describe, unicast};
-use super::{ConnId, Daemon, RoutingMode, TimerWhat};
+use super::{ConnId, Daemon, RoutingMode, TimerWhat, parse_subnets_from_config};
 use crate::conn::Dormant;
 use crate::dispatch::{ConnOptions, DispatchError};
 use crate::event::{TimerHandle, Timers};
 use crate::graph::NodeId;
+use crate::keys;
 use crate::packet::{ETH_P_IP, ETH_P_IPV6, ethertype};
 use crate::route_decide::{
     ICMP_DEST_UNREACH, ICMP_NET_UNREACH, ICMP6_DST_UNREACH, ICMP6_DST_UNREACH_NOROUTE, RouteResult,
@@ -253,7 +254,15 @@ impl Daemon {
             },
         );
         let mut nw = false;
-        for s in self.subnets.owned_by(&name) {
+        // The graph's view of the sleeper, plus what our own hosts/ file
+        // grants it: a sleeper that has not been active since the mesh
+        // came up has gossiped no subnets. Never what the sleeper claims.
+        let mut own = self.subnets.owned_by(&name);
+        own.extend(parse_subnets_from_config(
+            &keys::read_host_config(&self.hosts, &name),
+            &name,
+        ));
+        for s in own {
             nw |= self.add_fallback(id, s);
         }
         let count = self

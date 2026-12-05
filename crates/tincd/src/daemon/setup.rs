@@ -1035,6 +1035,10 @@ impl Daemon {
             daemon.add_outgoing(peer, OutOrigin::ConfigConnectTo);
         }
         daemon.load_all_nodes();
+        // Reachable from outside right away: park a doorbell without waking.
+        if daemon.ondemand.is_some() {
+            daemon.ondemand_doorbell_race();
+        }
 
         // tinc-up
         // The script typically does `ip addr add` / `ip link set up`
