@@ -62,7 +62,7 @@ use super::{Daemon, IoWhat, ListenerSlot, SetupError, SignalWhat, TimerWhat, net
 use crate::bgresolve::DnsWorker;
 use crate::control::BindError;
 use crate::daemon::Bound;
-use crate::dns::DnsConfig;
+use crate::dns::{self, DnsConfig};
 use crate::egress::TxBatch;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 use crate::egress::linux::Fast;
@@ -490,7 +490,7 @@ pub(super) fn load_host_names(hosts: &HostDirs) -> HostNames {
         }
         for e in host.lookup("Alias") {
             let alias = e.value.trim_matches('.').to_ascii_lowercase();
-            let problem = if alias.is_empty() || alias.contains('.') {
+            let problem = if !dns::valid_alias(&alias) {
                 "invalid"
             } else if nodes.iter().any(|n| n.eq_ignore_ascii_case(&alias)) {
                 "shadows a node name"
@@ -1193,15 +1193,21 @@ mod tests {
             "Alias = web\nAlias = bob\nAlias = Db\n",
         )
         .unwrap();
-        fs::write(hosts.join("bob"), "Alias = db\nAlias = mail\n").unwrap();
+        fs::write(
+            hosts.join("bob"),
+            "Alias = db\nAlias = mail\nAlias = Cache.Bob.\nAlias = no..pe\n",
+        )
+        .unwrap();
 
         let (a, _) = load_host_names(&HostDirs::new(dir.path(), None));
         // node name wins, duplicate goes to sorted-first alice
         assert_eq!(a.get("web").unwrap(), "alice");
         assert_eq!(a.get("db").unwrap(), "alice");
         assert_eq!(a.get("mail").unwrap(), "bob");
+        // dotted, lowercased and trimmed; an empty label is rejected
+        assert_eq!(a.get("cache.bob").unwrap(), "bob");
         assert!(!a.contains_key("bob"));
-        assert_eq!(a.len(), 3);
+        assert_eq!(a.len(), 4);
     }
 
     /// Serve one fd via `SCM_RIGHTS`, like the app after `establish()`.

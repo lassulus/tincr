@@ -410,6 +410,23 @@ fn encode_name(name: &str) -> Vec<u8> {
     out
 }
 
+/// Whether `name` (lowercase, no surrounding dots) is usable as an `Alias`
+/// under `DNSSuffix`: dot-separated labels of 1 to 63 of `a-z`, `0-9`,
+/// `-` and `_` (tinc node names use it), not starting or ending with `-`,
+/// at most 253 characters in all (RFC 1035 §2.3.4; with the suffix the
+/// query name may still exceed it and then simply never arrives).
+#[must_use]
+pub(crate) fn valid_alias(name: &str) -> bool {
+    name.len() <= 253
+        && name.split('.').all(|l| {
+            (1..=63).contains(&l.len())
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+                && l.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+        })
+}
+
 /// Build the DNS response payload (header, question, answers); the IP/UDP wrap
 /// is separate so tests needn't craft frames. `subnets` is the daemon's live
 /// table, so DNS sees what `route()` sees. We answer for `myname` too:
@@ -452,17 +469,21 @@ pub(crate) fn answer(
                 q.qtype,
             ));
         };
-        // Single-label node name; multi-label `<service>.<node>` not supported.
-        if node.contains('.') {
-            return Some(build_error(
-                q.id,
-                q.rd,
-                RCODE_NXDOMAIN,
-                q.qname_wire,
-                q.qtype,
-            ));
-        }
-        let node = cfg.aliases.get(node).map_or(node, String::as_str);
+        // A node name is one label; an alias may have several
+        // (`<name>.<namespace>`). Anything else multi-label is not ours.
+        let node = match cfg.aliases.get(node) {
+            Some(n) => n.as_str(),
+            None if node.contains('.') => {
+                return Some(build_error(
+                    q.id,
+                    q.rd,
+                    RCODE_NXDOMAIN,
+                    q.qname_wire,
+                    q.qtype,
+                ));
+            }
+            None => node,
+        };
         // Host-prefix subnets of `node` in the live tree; for a node the graph
         // has not shown (an `OnDemand` daemon asleep since start knows no
         // peers), the ones in its hosts/ file. Case-insensitive owner compare:
@@ -961,6 +982,56 @@ mod tests {
         let resp = answer(&q, &c, &t, "myself").unwrap();
         assert_eq!(u16::from_be_bytes([resp[6], resp[7]]), 1); // ANCOUNT
         assert_eq!(&resp[resp.len() - 4..], &[10, 0, 0, 5]);
+    }
+
+    /// retiolum-style `<name>.<namespace>` aliases resolve under the
+    /// suffix; an unknown multi-label name stays NXDOMAIN.
+    #[test]
+    fn answer_a_dotted_alias() {
+        let mut t = SubnetTree::new();
+        t.add(sn("10.0.0.5"), "alice".into());
+        let mut c = cfg();
+        c.aliases
+            .insert("malacostraca.crustacea".into(), "alice".into());
+        let q = mk_query("Malacostraca.Crustacea.tinc.internal", TYPE_A);
+        let resp = answer(&q, &c, &t, "myself").unwrap();
+        assert_eq!(u16::from_be_bytes([resp[6], resp[7]]), 1); // ANCOUNT
+        assert_eq!(&resp[resp.len() - 4..], &[10, 0, 0, 5]);
+
+        let q = mk_query("other.crustacea.tinc.internal", TYPE_A);
+        let resp = answer(&q, &c, &t, "myself").unwrap();
+        assert_eq!(resp[3] & 0x0f, 3, "NXDOMAIN");
+    }
+
+    #[test]
+    fn alias_names() {
+        for ok in [
+            "web",
+            "warrior.gum",
+            "cache.neoprism",
+            "malacostraca.crustacea",
+            "a-b.c_d.e1",
+        ] {
+            assert!(valid_alias(ok), "{ok}");
+        }
+        let long_label = "a".repeat(64);
+        let long_name = ["a"; 127].join(".") + ".bb";
+        for bad in [
+            "",
+            "a..b",
+            "-web",
+            "web-",
+            "a.-b",
+            "we b",
+            "web/x",
+            "ünï",
+            "Web",
+            long_label.as_str(),
+            long_name.as_str(),
+        ] {
+            assert!(!valid_alias(bad), "{bad:?}");
+        }
+        assert!(valid_alias(&"a".repeat(63)));
     }
 
     #[test]
