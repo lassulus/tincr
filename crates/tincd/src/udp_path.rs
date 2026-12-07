@@ -180,6 +180,17 @@ impl UdpPath {
         }
     }
 
+    /// Unconfirmed, and our probes went unanswered for `timeout`.
+    #[must_use]
+    pub(crate) fn unanswered_for(&self, now: Instant, timeout: Duration) -> bool {
+        !self.confirmed()
+            && self
+                .pmtu
+                .as_ref()
+                .and_then(|p| p.unanswered_since)
+                .is_some_and(|t| now.saturating_duration_since(t) >= timeout)
+    }
+
     /// A seen address proves only the peer→us leg. Once our probes to it
     /// went unanswered for `timeout` (a flushed NAT mapping, a rewritten
     /// source), it is no better than a hint: release it so edge addresses
@@ -189,18 +200,12 @@ impl UdpPath {
         let Endpoint::Seen { addr, .. } = self.endpoint else {
             return false;
         };
-        if self.confirmed() {
+        if !self.unanswered_for(now, timeout) {
             return false;
         }
-        let Some(p) = self.pmtu.as_mut() else {
-            return false;
-        };
-        if p.unanswered_since
-            .is_none_or(|t| now.saturating_duration_since(t) < timeout)
-        {
-            return false;
+        if let Some(p) = self.pmtu.as_mut() {
+            p.unanswered_since = None;
         }
-        p.unanswered_since = None;
         self.endpoint = Endpoint::Hint(addr);
         true
     }
