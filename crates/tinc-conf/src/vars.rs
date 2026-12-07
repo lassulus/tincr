@@ -298,12 +298,19 @@ pub static VARS: &[Var] = &[
     // HostsOverlayDirectory: second host dir for runtime writes when
     // hosts/ is read-only.
     v("HostsOverlayDirectory", S),
+    // OnDemand: dial only when the device has traffic; IdleTimeout
+    // puts it back to sleep.
+    v("OnDemand", S),
+    v("IdleTimeout", S),
+    // DNSForward: upstreams for names the DNS stub does not own. Not
+    // SAFE for the same reason as DNSAddress.
+    v("DNSForward", S.union(M)),
 ];
 
 /// Tripwire: C tinc's table has 74 entries, plus our Rust-side keys.
 /// Drift in the 74 means a config key was added or removed in C tinc
 /// and this table is stale.
-const _: () = assert!(VARS.len() == 74 + 7);
+const _: () = assert!(VARS.len() == 74 + 10);
 
 /// Look up by name, case-insensitive. The `&'static` lets `cmd_config`
 /// canonicalise (`lookup("port")?.name == "Port"`) without cloning. Unknown

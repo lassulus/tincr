@@ -30,7 +30,7 @@ use tinc_proto::Subnet;
 use crate::clock;
 use crate::compress;
 use crate::control::{ControlSocket, generate_cookie, write_pidfile};
-use crate::dispatch::myself_options_from_config;
+use crate::dispatch::{ConnOptions, myself_options_from_config};
 #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
 use crate::egress::Portable;
 use crate::egress::UdpEgress;
@@ -49,8 +49,11 @@ use crate::shard::runtime::{ShardRuntime, resolve as resolve_shards};
 use crate::subnet_tree::SubnetTree;
 
 use super::DataPlane;
+use super::dns_forward::DnsForward;
+use super::dormant::Doorbells;
 use super::intervals::HOUSEKEEP_SWEEP;
 use super::intervals::PERIODIC_TICK;
+use super::ondemand::OnDemand;
 use super::settings::{
     DaemonSettings, RoutingMode, load_settings, parse_bind_addr, parse_connect_to_from_config,
     parse_subnets_from_config,
@@ -59,7 +62,7 @@ use super::{Daemon, IoWhat, ListenerSlot, SetupError, SignalWhat, TimerWhat, net
 use crate::bgresolve::DnsWorker;
 use crate::control::BindError;
 use crate::daemon::Bound;
-use crate::dns::DnsConfig;
+use crate::dns::{self, DnsConfig};
 use crate::egress::TxBatch;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 use crate::egress::linux::Fast;
@@ -462,13 +465,32 @@ pub(super) fn read_daemon_config(
     Ok((config, name, hosts))
 }
 
-pub(super) fn load_aliases(hosts: &HostDirs) -> HashMap<String, String> {
+/// What the DNS stub reads from hosts/: `Alias =` lines (lowercased alias →
+/// node) and host-prefix `Subnet =` lines (lowercased node → subnets).
+pub(super) type HostNames = (HashMap<String, String>, HashMap<String, Vec<Subnet>>);
+
+pub(super) fn load_host_names(hosts: &HostDirs) -> HostNames {
     let nodes = hosts.names().unwrap_or_default();
     let mut aliases = HashMap::new();
+    let mut subnets = HashMap::new();
     for node in &nodes {
-        for e in keys::read_host_config(hosts, node).lookup("Alias") {
+        let host = keys::read_host_config(hosts, node);
+        let own: Vec<Subnet> = host
+            .lookup("Subnet")
+            .filter_map(|e| e.get_str().parse().ok())
+            .filter(|s| {
+                matches!(
+                    s,
+                    Subnet::V4 { prefix: 32, .. } | Subnet::V6 { prefix: 128, .. }
+                )
+            })
+            .collect();
+        if !own.is_empty() {
+            subnets.insert(node.to_ascii_lowercase(), own);
+        }
+        for e in host.lookup("Alias") {
             let alias = e.value.trim_matches('.').to_ascii_lowercase();
-            let problem = if alias.is_empty() || alias.contains('.') {
+            let problem = if !dns::valid_alias(&alias) {
                 "invalid"
             } else if nodes.iter().any(|n| n.eq_ignore_ascii_case(&alias)) {
                 "shadows a node name"
@@ -485,7 +507,7 @@ pub(super) fn load_aliases(hosts: &HostDirs) -> HashMap<String, String> {
                        "hosts/{node}: Alias = {}: {problem}, ignored", e.value);
         }
     }
-    aliases
+    (aliases, subnets)
 }
 
 fn load_dns_config(
@@ -519,16 +541,28 @@ fn load_dns_config(
                          .chain(a6.map(|a| a.to_string()))
                          .collect::<Vec<_>>()
                          .join(" + "));
-            let aliases = load_aliases(hosts);
+            let (aliases, host_subnets) = load_host_names(hosts);
             if !aliases.is_empty() {
                 log::info!(target: "tincd::dns", "{} aliases loaded", aliases.len());
             }
-            Ok(Some(DnsConfig {
+            let mut cfg = DnsConfig {
                 dns_addr4: a4,
                 dns_addr6: a6,
                 suffix,
                 aliases,
-            }))
+                forward: Vec::new(),
+                hosts: host_subnets,
+            };
+            let forward: Vec<&str> = config
+                .lookup("DNSForward")
+                .map(tinc_conf::Entry::get_str)
+                .collect();
+            cfg.set_forward(&forward).map_err(|bad| {
+                SetupError::Config(format!(
+                    "DNSForward = {bad}: not an IP[:port] other than DNSAddress"
+                ))
+            })?;
+            Ok(Some(cfg))
         }
         (true, None) => Err(SetupError::Config(
             "DNSAddress set but DNSSuffix missing".into(),
@@ -884,6 +918,9 @@ impl Daemon {
             log::info!(target: "tincd", "Invitation key loaded");
         }
 
+        let ondemand = settings.on_demand.then(|| OnDemand::new(&mut timers));
+        let doorbells = Doorbells::new(&mut timers);
+
         log::info!(target: "tincd", "Ready");
 
         let mut daemon = Self {
@@ -903,7 +940,13 @@ impl Daemon {
             confbase: confbase.to_path_buf(),
             hosts,
             cmdline_conf: cmdline_conf.clone(),
-            myself_options: myself_options_from_config(&config),
+            // Every router-mode node can hold doorbells, except an
+            // `OnDemand` one: it closes its connections when it sleeps.
+            myself_options: if settings.on_demand || settings.routing_mode != RoutingMode::Router {
+                myself_options_from_config(&config)
+            } else {
+                myself_options_from_config(&config) | ConnOptions::DOORBELL
+            },
             my_udp_port,
             graph,
             node_ids,
@@ -946,6 +989,7 @@ impl Daemon {
             mac_cap_warned: false,
             age_subnets_timer: None,
             dns,
+            dns_fwd: DnsForward::default(),
             settings,
             // Set true by `device_enable()` after this struct is
             // built (when `!device_standby`); else false until the
@@ -974,6 +1018,8 @@ impl Daemon {
             tx_snap: None,
             shards: shard_runtime,
             tunnel_handles: IntHashMap::default(),
+            ondemand,
+            doorbells,
         };
 
         // proxy host pre-resolve. Non-blocking; literal IPs
@@ -981,10 +1027,18 @@ impl Daemon {
         // the very first dial without waiting one tick.
         daemon.request_proxy_resolve();
 
+        // Asleep from the start: `add_outgoing` below only registers.
+        if daemon.ondemand.is_some() {
+            daemon.ondemand_disarm_timers();
+        }
         for peer in connect_to {
             daemon.add_outgoing(peer, OutOrigin::ConfigConnectTo);
         }
         daemon.load_all_nodes();
+        // Reachable from outside right away: park a doorbell without waking.
+        if daemon.ondemand.is_some() {
+            daemon.ondemand_doorbell_race();
+        }
 
         // tinc-up
         // The script typically does `ip addr add` / `ip link set up`
@@ -1139,15 +1193,21 @@ mod tests {
             "Alias = web\nAlias = bob\nAlias = Db\n",
         )
         .unwrap();
-        fs::write(hosts.join("bob"), "Alias = db\nAlias = mail\n").unwrap();
+        fs::write(
+            hosts.join("bob"),
+            "Alias = db\nAlias = mail\nAlias = Cache.Bob.\nAlias = no..pe\n",
+        )
+        .unwrap();
 
-        let a = load_aliases(&HostDirs::new(dir.path(), None));
+        let (a, _) = load_host_names(&HostDirs::new(dir.path(), None));
         // node name wins, duplicate goes to sorted-first alice
         assert_eq!(a.get("web").unwrap(), "alice");
         assert_eq!(a.get("db").unwrap(), "alice");
         assert_eq!(a.get("mail").unwrap(), "bob");
+        // dotted, lowercased and trimmed; an empty label is rejected
+        assert_eq!(a.get("cache.bob").unwrap(), "bob");
         assert!(!a.contains_key("bob"));
-        assert_eq!(a.len(), 3);
+        assert_eq!(a.len(), 4);
     }
 
     /// Serve one fd via `SCM_RIGHTS`, like the app after `establish()`.

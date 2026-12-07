@@ -34,6 +34,8 @@ use crate::{icmp, mac_lease, route_mac};
 
 mod autoconnect;
 mod connect;
+mod dns_forward;
+mod dormant;
 mod dp;
 mod dump;
 mod gossip;
@@ -41,6 +43,7 @@ pub(crate) mod intervals;
 mod metaconn;
 pub(crate) mod net;
 pub use net::MAX_PENDING_META;
+mod ondemand;
 mod periodic;
 mod punch;
 mod purge;
@@ -117,6 +120,8 @@ pub enum IoWhat {
     Udp(u8),
     /// Shard worker punt eventfd (index into the worker vec).
     ShardPunt(u8),
+    /// `DNSForward` socket: 0 = IPv4, 1 = IPv6.
+    DnsUpstream(u8),
 }
 
 /// Timer dispatch tags.
@@ -145,6 +150,14 @@ pub enum TimerWhat {
     Punch(NodeId),
     /// One-shot: replay RST-killed punch dials from the same ports.
     PunchRedial(NodeId),
+    /// `OnDemand`: idle check while awake.
+    OnDemandIdle,
+    /// `OnDemand`: earliest held-packet deadline.
+    OnDemandHold,
+    /// `OnDemand`: deadline of the doorbell keepalive's `PONG`.
+    OnDemandPong,
+    /// Doorbell relay: earliest deadline of a packet held for a sleeper.
+    DoorbellHold,
 }
 
 /// TERM/QUIT/INT all map to Exit.
@@ -294,6 +307,8 @@ pub struct Daemon {
     /// re-running that mid-daemon is the same can-of-worms as
     /// `DeviceType` reload.
     pub(crate) dns: Option<DnsConfig>,
+    /// `DNSForward` sockets and queries in flight.
+    pub(crate) dns_fwd: dns_forward::DnsForward,
 
     /// Anti-loop dedup for flooded ADD/DEL messages. Handlers call `seen.check(body)`
     /// before processing; `true` → dup, drop silently.
@@ -554,6 +569,12 @@ pub struct Daemon {
 
     /// Data-plane worker threads (`Shards > 1`); empty otherwise.
     pub(crate) shards: ShardRuntime,
+
+    /// `OnDemand = yes` sleep/wake state; `None` otherwise.
+    pub(crate) ondemand: Option<ondemand::OnDemand>,
+
+    /// Doorbells we hold for sleeping `OnDemand` nodes.
+    pub(crate) doorbells: dormant::Doorbells,
 }
 
 impl Daemon {
@@ -756,6 +777,10 @@ impl Daemon {
                     TimerWhat::PunchRedial(nid) => {
                         self.on_punch_redial_timer(nid);
                     }
+                    TimerWhat::OnDemandIdle => self.on_ondemand_idle(),
+                    TimerWhat::OnDemandHold => self.ondemand_flush(),
+                    TimerWhat::OnDemandPong => self.on_ondemand_pong(),
+                    TimerWhat::DoorbellHold => self.doorbell_flush(),
                 }
             }
 
@@ -845,6 +870,9 @@ impl Daemon {
                     IoWhat::ShardPunt(k) => {
                         self.on_shard_punt(k);
                     }
+                    IoWhat::DnsUpstream(i) => {
+                        self.on_dns_upstream(i);
+                    }
                 }
             }
 
@@ -854,6 +882,17 @@ impl Daemon {
             // drain here. Once-per-turn batching is fine: log lines
             // accumulate in outbuf until the next WRITE event anyway.
             self.flush_log_tap();
+            // Held packets go once their route or key shows up.
+            if self
+                .ondemand
+                .as_ref()
+                .is_some_and(ondemand::OnDemand::has_held)
+            {
+                self.ondemand_flush();
+            }
+            if self.doorbells.has_held() {
+                self.doorbell_flush();
+            }
         }
 
         log::info!(target: "tincd", "Terminating");
