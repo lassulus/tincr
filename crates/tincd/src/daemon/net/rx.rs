@@ -1,4 +1,5 @@
 use super::super::Daemon;
+use super::super::ondemand::LOG_TARGET as ONDEMAND_LOG;
 use super::{PUNT_DRAIN_CAP, UDP_RX_BATCH, UDP_RX_BUFSZ, UdpRxBatch, ss_to_std};
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 use nix::sys::socket::{SockaddrStorage as NixSS, recvfrom};
@@ -40,14 +41,17 @@ pub const MAX_PENDING_META: usize = 64;
 impl Daemon {
     /// accept → tarpit-check → `configure_tcp` → allocate → register.
     pub(in crate::daemon) fn on_tcp_accept(&mut self, i: u8) {
-        let Some(slot) = self.listeners.get(usize::from(i)) else {
+        let Some(tcp) = self
+            .listeners
+            .get(usize::from(i))
+            .and_then(|slot| slot.listener.tcp.as_ref())
+        else {
             return;
         };
-        let listener = &slot.listener;
 
         // socket2 accept4(SOCK_CLOEXEC) avoids fd leaks into script
         // children for free.
-        let (sock, peer_sockaddr) = match listener.tcp.accept() {
+        let (sock, peer_sockaddr) = match tcp.accept() {
             Ok(pair) => {
                 set_nosigpipe(&pair.0);
                 pair
@@ -82,6 +86,16 @@ impl Daemon {
         if self.underlay(peer).is_none() {
             log::info!(target: "tincd::conn",
                        "Refusing connection from {peer}: address is inside the VPN");
+            return; // `sock` drops → close
+        }
+
+        // An `OnDemand` daemon wakes only for its own device's traffic. A
+        // peer holding an outgoing slot to us (its `AutoConnect` picked us
+        // while awake) redials the moment our idle close drops it; waking
+        // for that would undo every sleep.
+        if self.ondemand.as_ref().is_some_and(|od| od.asleep) {
+            log::info!(target: ONDEMAND_LOG,
+                       "Refusing connection from {peer}: asleep");
             return; // `sock` drops → close
         }
 
@@ -284,6 +298,9 @@ impl Daemon {
                 && let Some(frame) = rx_fast_scratch.get_mut(..len)
             {
                 target.handles.stats.add_in(1, len as u64);
+                if self.ondemand.is_some() {
+                    self.ondemand_inbound(frame);
+                }
                 // Consumed; the replay window advanced so the slow path won't see it. GRO
                 // offer or TUN write inline. Without GRO (Darwin utun) use `write_stage` so
                 // the batch ships in one `sendmsg_x`; elsewhere that is plain `write`.
@@ -453,6 +470,7 @@ impl Daemon {
             }
         };
 
+        let mut nw = false;
         if let Via::Udp(src) = via {
             // The subnet lookup only runs when the address moves.
             let known = self
@@ -465,16 +483,24 @@ impl Daemon {
                 Some(src) => {
                     let now = self.timers.now();
                     let path = &mut self.dp.tunnels.entry(from_nid).or_default().path;
+                    let old = path.underlay();
                     if path.on_authenticated_rx(src, sock, now) {
-                        log::debug!(target: "tincd::net", "UDP address of {from_name} is {src}");
+                        let confirmed = path.confirmed();
+                        match old.filter(|old| confirmed && *old != src) {
+                            Some(old) => log::info!(target: "tincd::net",
+                                                    "UDP address of {from_name} moved from {old} to {src}"),
+                            None => log::debug!(target: "tincd::net",
+                                                "UDP address of {from_name} is {src}"),
+                        }
                         self.publish_path(from_nid);
+                        // A NAT rebind: third nodes punch the advertised port.
+                        nw |= confirmed && self.advertise_udp_edge_addr(from_nid);
                     }
                 }
                 None => log::debug!(target: "tincd::net",
                                     "Ignoring UDP address {src} of {from_name}: inside the VPN"),
             }
         }
-        let mut nw = false;
         if via == Via::UdpRelayed {
             nw |= self.send_mtu_info(from_nid, &from_name, i32::from(MTU), true);
         }

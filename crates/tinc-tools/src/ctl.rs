@@ -78,6 +78,11 @@ pub enum CtlRequest {
     Log = 15,
     /// tincr only: the reachable owner the daemon routes an address to.
     LookupAddr = 16,
+    /// tincr only: replace the daemon's `DNSForward` list (the arguments).
+    DnsForward = 17,
+    /// tincr only: ping an `OnDemand` daemon's doorbell; acked `1` if one
+    /// was lost since the previous request or there is none.
+    Keepalive = 18,
 }
 
 impl CtlRequest {
@@ -104,6 +109,8 @@ impl CtlRequest {
             14 => Self::Pcap,
             15 => Self::Log,
             16 => Self::LookupAddr,
+            17 => Self::DnsForward,
+            18 => Self::Keepalive,
             _ => return None,
         })
     }

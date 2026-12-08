@@ -13,7 +13,11 @@
 //! listener. `observer` learns both via gossip and must not dial the
 //! latter for leaf.
 
+use std::fs::File;
+use std::net::{SocketAddr, UdpSocket};
+use std::os::fd::AsRawFd;
 use std::process::{Command, Stdio};
+use std::thread;
 use std::time::Duration;
 
 use super::common::linux::{run_ip, run_ip_in};
@@ -289,5 +293,236 @@ fn wrong_peer_id_is_learnt_once() {
         log.matches("is hub instead of leaf").count(),
         1,
         "one rejected ID expected:\n{log}"
+    );
+}
+
+const UDP_CONFIRMED: u32 = 0x80;
+/// Where home's NAT maps atlas's UDP: `HUB_PORT` there is taken.
+const REMAPPED_PORT: u16 = 1002;
+
+/// `status` of `peer` in `node`'s `dump nodes`.
+fn peer_status(node: &Node, peer: &str) -> Option<u32> {
+    node.ctl().dump(3).iter().find_map(|row| {
+        let f: Vec<&str> = row.strip_prefix("18 3 ")?.split_whitespace().collect();
+        (f.first() == Some(&peer)).then_some(())?;
+        u32::from_str_radix(f.get(10)?, 16).ok()
+    })
+}
+
+/// A UDP socket bound to `port` inside `ns`, after one datagram to `dst`.
+fn udp_sender_in(ns: &str, port: u16, dst: SocketAddr) -> UdpSocket {
+    let ns = File::open(format!("/run/netns/{ns}")).expect("open netns");
+    thread::spawn(move || {
+        // SAFETY: plain syscall on a valid fd; only this thread moves.
+        let rc = unsafe { libc::setns(ns.as_raw_fd(), libc::CLONE_NEWNET) };
+        assert_eq!(rc, 0, "setns: {}", std::io::Error::last_os_error());
+        let sock = UdpSocket::bind(("0.0.0.0", port)).expect("bind");
+        sock.send_to(b"yellow", dst).expect("send");
+        sock.set_nonblocking(true).unwrap();
+        sock
+    })
+    .join()
+    .expect("netns thread")
+}
+
+/// Sources of the datagrams queued on `sock`.
+fn drain_sources(sock: &UdpSocket) -> Vec<SocketAddr> {
+    let mut buf = [0u8; 2048];
+    std::iter::from_fn(|| sock.recv_from(&mut buf).ok().map(|(_, src)| src)).collect()
+}
+
+/// 2026-12-07, atlas <-> neoprism. Both ends share their public address
+/// with other tinc nodes on the same port:
+/// - home NAT: lass's phone left but still owns `home:HUB_PORT` towards
+///   neoprism (neoprism probes atlas there, which keeps it alive), so
+///   atlas's UDP leaves home from `REMAPPED_PORT`;
+/// - neoprism's host masquerades its container yellow keeping the source
+///   port, and yellow's earlier UDP to `home:REMAPPED_PORT` owns that
+///   flow, so what atlas sends neoprism lands in the container.
+///
+/// Both ends must still confirm UDP.
+#[test]
+fn colliding_nat_mappings_on_both_ends() {
+    let test_name = "nat_hub::colliding_nat_mappings_on_both_ends";
+    if !enter_bwrap(test_name) {
+        return;
+    }
+    let tmp = TmpGuard::new("nathub", "collide");
+    let _netns = ["home", "atlas", "phone", "neo", "yellow"].map(ChildNetNs::new);
+    veth_pair(
+        ("atlas", "a-eth", "192.168.66.2/24"),
+        ("home", "h-atlas", "192.168.66.1/24"),
+    );
+    veth_pair(
+        ("phone", "p-eth", "192.168.67.2/24"),
+        ("home", "h-phone", "192.168.67.1/24"),
+    );
+    veth_pair(
+        ("yellow", "y-eth", "10.233.0.96/24"),
+        ("neo", "neo-y", "10.233.0.1/24"),
+    );
+    for (ns, wan, outer, inner) in [
+        ("home", "home-wan", "10.77.4.1/24", "10.77.4.2/24"),
+        ("neo", "neo-wan", "10.77.5.1/24", "10.77.5.2/24"),
+    ] {
+        let out = format!("o-{ns}");
+        run_ip(&["link", "add", &out, "type", "veth", "peer", "name", wan]);
+        run_ip(&["link", "set", wan, "netns", ns]);
+        run_ip(&["addr", "add", outer, "dev", &out]);
+        run_ip(&["link", "set", &out, "up"]);
+        run_ip_in(ns, &["addr", "add", inner, "dev", wan]);
+        run_ip_in(ns, &["link", "set", wan, "up"]);
+        run_ip_in(
+            ns,
+            &["route", "add", "default", "via", &outer.replace("/24", "")],
+        );
+    }
+    for (ns, gw) in [
+        ("atlas", "192.168.66.1"),
+        ("phone", "192.168.67.1"),
+        ("yellow", "10.233.0.1"),
+    ] {
+        run_ip_in(ns, &["route", "add", "default", "via", gw]);
+    }
+    fs::write("/proc/sys/net/ipv4/ip_forward", "1").unwrap();
+    for ns in ["home", "neo"] {
+        nsexec(ns, &["sh", "-c", "echo 1 > /proc/sys/net/ipv4/ip_forward"]);
+    }
+    // A home router: masquerade, nothing unsolicited reaches it.
+    let home_rules = format!(
+        "table inet nat {{\n\
+           chain postrouting {{\n\
+             type nat hook postrouting priority 100; policy accept;\n\
+             ip saddr 192.168.66.2 udp sport {HUB_PORT} oifname \"home-wan\" \
+               masquerade to :{REMAPPED_PORT}\n\
+             oifname \"home-wan\" masquerade\n\
+           }}\n\
+           chain input {{\n\
+             type filter hook input priority 0; policy accept;\n\
+             iifname \"home-wan\" drop\n\
+           }}\n\
+         }}\n"
+    );
+    // neoprism's host: containers go out masqueraded (source port kept).
+    let neo_rules = "table inet nat {\n\
+           chain postrouting {\n\
+             type nat hook postrouting priority 100; policy accept;\n\
+             ip saddr 10.233.0.0/24 oifname \"neo-wan\" masquerade\n\
+           }\n\
+         }\n";
+    let dir = tmp.path();
+    if !load_nft("home", test_name, &dir.join("home.nft"), &home_rules)
+        || !load_nft("neo", test_name, &dir.join("neo.nft"), neo_rules)
+    {
+        return;
+    }
+
+    let conf = "AutoConnect = no\nLocalDiscovery = no\nPingInterval = 1\n\
+                UDPDiscoveryTimeout = 3\nUDPDiscoveryKeepaliveInterval = 1\n\
+                UDPDiscoveryInterval = 1\n";
+    let node = |name, seed, ip: &str| {
+        let mut n = Node::new(dir, name, seed)
+            .with_conf(conf)
+            .iface("tinc0")
+            .subnet(&format!("{ip}/32"))
+            .log_level("tincd=info,tincd::net=debug");
+        n.port = HUB_PORT;
+        n
+    };
+    let mut neoprism = node("neoprism", 0x06, "10.42.1.3");
+    let mut atlas = node("atlas", 0x09, "10.42.1.1");
+    let mut phone = node("phone", 0x0a, "10.42.1.2");
+    neoprism.write_config_multi(&[&atlas, &phone], &[]);
+    for (n, others) in [(&atlas, [&neoprism, &phone]), (&phone, [&neoprism, &atlas])] {
+        n.write_config_multi(&others, &[]);
+        let path = n.confbase.join("tinc.conf");
+        let text = fs::read_to_string(&path).unwrap();
+        fs::write(path, text + "ConnectTo = neoprism\n").unwrap();
+        set_address(n, &neoprism, "10.77.5.2", HUB_PORT);
+    }
+    let start = |n: &mut Node, ns: &str, ip: &str| {
+        run_ip_in(ns, &["tuntap", "add", "mode", "tun", "name", "tinc0"]);
+        start_in(n, Some(ns));
+        run_ip_in(ns, &["addr", "add", &format!("{ip}/24"), "dev", "tinc0"]);
+        run_ip_in(ns, &["link", "set", "tinc0", "up"]);
+    };
+    // Data starts the tunnel; UDP probing follows it.
+    let ping = |ns: &str| {
+        Command::new("ip")
+            .args([
+                "netns",
+                "exec",
+                ns,
+                "ping",
+                "-c",
+                "1",
+                "-W",
+                "1",
+                "10.42.1.3",
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .expect("spawn ping");
+    };
+    let confirmed = |a: &Node, b: &str| peer_status(a, b).is_some_and(|s| s & UDP_CONFIRMED != 0);
+    start(&mut neoprism, "neo", "10.42.1.3");
+
+    // The phone's UDP takes `home:HUB_PORT` towards neoprism.
+    start(&mut phone, "phone", "10.42.1.2");
+    let phone_up = try_poll(Duration::from_secs(20), || {
+        ping("phone");
+        (confirmed(&neoprism, "phone") && confirmed(&phone, "neoprism")).then_some(())
+    });
+    // It leaves without a word: the mapping stays, its inbound UDP vanishes.
+    let phone_log = phone.stop();
+    let silent = format!(
+        "table inet f {{\n\
+           chain input {{\n\
+             type filter hook input priority 0; policy drop;\n\
+             udp dport {HUB_PORT} counter drop\n\
+           }}\n\
+         }}\n"
+    );
+    assert!(load_nft(
+        "phone",
+        test_name,
+        &dir.join("phone.nft"),
+        &silent
+    ));
+    assert!(
+        phone_up.is_some(),
+        "phone never confirmed UDP\n{phone_log}\n{}",
+        neoprism.stop()
+    );
+
+    // yellow's UDP takes `neo:HUB_PORT` <-> `home:REMAPPED_PORT`.
+    let home_remapped = SocketAddr::from(([10, 77, 4, 2], REMAPPED_PORT));
+    let yellow = udp_sender_in("yellow", HUB_PORT, home_remapped);
+
+    start(&mut atlas, "atlas", "10.42.1.1");
+    let up = try_poll(Duration::from_secs(30), || {
+        ping("atlas");
+        (confirmed(&atlas, "neoprism") && confirmed(&neoprism, "atlas")).then_some(())
+    });
+    let views = (
+        peer_status(&atlas, "neoprism"),
+        peer_status(&neoprism, "atlas"),
+    );
+    let to_yellow = drain_sources(&yellow);
+    let to_phone = Command::new("ip")
+        .args(["netns", "exec", "phone", "nft", "list", "ruleset"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    let neo_log = neoprism.stop();
+    let logs = format!(
+        "=== atlas ===\n{}\n=== neoprism ===\n{neo_log}\n=== phone ===\n{phone_log}\n\
+         === yellow received from ===\n{to_yellow:?}\n=== phone's nft ===\n{to_phone}",
+        atlas.stop()
+    );
+    assert!(
+        up.is_some(),
+        "no UDP between atlas and neoprism (atlas, neoprism status: {views:?})\n{logs}"
     );
 }

@@ -180,6 +180,36 @@ impl UdpPath {
         }
     }
 
+    /// Unconfirmed, and our probes went unanswered for `timeout`.
+    #[must_use]
+    pub(crate) fn unanswered_for(&self, now: Instant, timeout: Duration) -> bool {
+        !self.confirmed()
+            && self
+                .pmtu
+                .as_ref()
+                .and_then(|p| p.unanswered_since)
+                .is_some_and(|t| now.saturating_duration_since(t) >= timeout)
+    }
+
+    /// A seen address proves only the peer→us leg. Once our probes to it
+    /// went unanswered for `timeout` (a flushed NAT mapping, a rewritten
+    /// source), it is no better than a hint: release it so edge addresses
+    /// are explored and hints may replace it. It stays the address we probe,
+    /// now as a hint. Returns whether it was released.
+    pub(crate) fn release_unanswered_seen(&mut self, now: Instant, timeout: Duration) -> bool {
+        let Endpoint::Seen { addr, .. } = self.endpoint else {
+            return false;
+        };
+        if !self.unanswered_for(now, timeout) {
+            return false;
+        }
+        if let Some(p) = self.pmtu.as_mut() {
+            p.unanswered_since = None;
+        }
+        self.endpoint = Endpoint::Hint(addr);
+        true
+    }
+
     /// Gossip or relay hints can't displace a confirmed or seen address,
     /// which stops forged `REQ_KEY`s redirecting traffic.
     pub(crate) fn on_addr_hint(&mut self, addr: UnderlayAddr) -> bool {
@@ -211,7 +241,7 @@ impl UdpPath {
 
     pub(crate) fn set_provisional_mtu(&mut self, mtu: u16) {
         if let Some(p) = self.pmtu.as_mut() {
-            p.mtu = mtu;
+            p.set_provisional_mtu(mtu);
         }
     }
 
@@ -274,6 +304,43 @@ mod tests {
         }
     }
 
+    /// Live on starkstrom→shodan: cold revalidation of a path converged
+    /// at 1399 kept `mtu`, a relayed `MTU_INFO` hint then set `mtu` to
+    /// 989/1009 while our own probes had already proven 1003/1012
+    /// (`pmtu 989 (min 1003 max 1439)`). `mtu` gates the frag-needed
+    /// ICMP and MSS clamp in `route`, so hearsay below our measurement
+    /// must not stick, neither set after nor before the minmtu raise.
+    #[test]
+    fn provisional_mtu_never_below_measured_minmtu() {
+        let now = Instant::now();
+        let mut p = UdpPath::default();
+        p.on_authenticated_rx(ua("192.0.2.1:655"), 0, now);
+        let pm = p.pmtu_mut(now);
+        pm.ping_sent = true;
+        let _ = pm.on_probe_reply(1399, now);
+        pm.mtu = 1399;
+        pm.minmtu = 1399;
+        pm.maxmtu = 1399;
+        p.on_timeout();
+        assert_eq!(p.mtu(), 1399, "mtu survives rediscovery");
+
+        // Probe reply first, hint second.
+        let _ = p.pmtu_mut(now).on_probe_reply(1003, now);
+        p.set_provisional_mtu(989);
+        assert_eq!((p.mtu(), p.minmtu()), (1003, 1003));
+
+        // Hint first, probe reply second.
+        p.set_provisional_mtu(1009);
+        assert_eq!(p.mtu(), 1009);
+        let _ = p.pmtu_mut(now).on_probe_reply(1012, now);
+        assert_eq!((p.mtu(), p.minmtu()), (1012, 1012));
+
+        // Same for the meta-channel ack (tincr extension).
+        p.pmtu_mut(now).ping_sent = true;
+        assert_eq!(p.on_meta_ack(1020, now), Some(true));
+        assert_eq!((p.mtu(), p.minmtu()), (1020, 1020));
+    }
+
     #[test]
     fn hint_does_not_displace_confirmed_addr() {
         let now = Instant::now();
@@ -289,6 +356,23 @@ mod tests {
         assert_eq!(p.minmtu(), 0);
     }
 
+    /// A dead seen address stops pinning once probes to it go unanswered
+    /// for a timeout window, so a hint may replace it.
+    #[test]
+    fn unanswered_seen_addr_is_released() {
+        let now = Instant::now();
+        let timeout = Duration::from_secs(30);
+        let mut p = UdpPath::default();
+        p.on_authenticated_rx(ua("192.0.2.1:655"), 0, now);
+        p.pmtu_mut(now).on_udp_probe_attempt(now, true);
+        assert!(!p.release_unanswered_seen(now + timeout / 2, timeout));
+        assert!(!p.on_addr_hint(ua("198.51.100.7:655")));
+        assert!(p.release_unanswered_seen(now + timeout, timeout));
+        assert!(!p.addr_seen());
+        assert_eq!(p.addr(), Some(addr("192.0.2.1:655")));
+        assert!(p.on_addr_hint(ua("198.51.100.7:655")));
+        assert_eq!(p.addr(), Some(addr("198.51.100.7:655")));
+    }
     #[test]
     fn rebinding_moves_the_target() {
         let now = Instant::now();

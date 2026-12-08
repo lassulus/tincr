@@ -38,6 +38,12 @@ bitflags::bitflags! {
         const PMTU_DISCOVERY = 0x0004;
         /// `OPTION_CLAMP_MSS`: default on.
         const CLAMP_MSS      = 0x0008;
+        /// tincr only: holds doorbells of sleeping `OnDemand` nodes
+        /// (`docs/design/DESIGN-wakeup.md`); below the `PROT_MINOR` byte,
+        /// far from C's bits. Kept on a connection only if both ends set
+        /// it: C ORs the peer's bit into its own edge, so only an edge pair
+        /// carrying it both ways proves both endpoints capable.
+        const DOORBELL       = 0x0080_0000;
     }
 }
 
@@ -142,6 +148,12 @@ pub(crate) enum CtlReq {
     Log = 15,
     /// tincr only: which node the daemon would route an address to.
     LookupAddr = 16,
+    /// tincr only: replace `DNSForward`; the arguments are the new list.
+    DnsForward = 17,
+    /// tincr only: `OnDemand` doorbell keepalive (one `PING` on it now).
+    /// Acked `0` if the doorbell stayed up since the previous keepalive,
+    /// `1` if it was lost meanwhile or there is none.
+    Keepalive = 18,
 }
 
 impl CtlReq {
@@ -164,6 +176,8 @@ impl CtlReq {
             14 => Self::Pcap,
             15 => Self::Log,
             16 => Self::LookupAddr,
+            17 => Self::DnsForward,
+            18 => Self::Keepalive,
             _ => return None,
         })
     }
@@ -193,6 +207,8 @@ pub(crate) const REQ_DUMP_TRAFFIC: CtlReq = CtlReq::DumpTraffic;
 pub(crate) const REQ_LOG: CtlReq = CtlReq::Log;
 pub(crate) const REQ_PCAP: CtlReq = CtlReq::Pcap;
 pub(crate) const REQ_LOOKUP_ADDR: CtlReq = CtlReq::LookupAddr;
+pub(crate) const REQ_DNS_FORWARD: CtlReq = CtlReq::DnsForward;
+pub(crate) const REQ_KEEPALIVE: CtlReq = CtlReq::Keepalive;
 /// Reply-only sentinel, never a request — stays a bare `i32`, not a
 /// `CtlReq` variant.
 const REQ_INVALID: i32 = -1;
@@ -246,6 +262,11 @@ pub(crate) enum DispatchResult {
     SetDebug(Option<i32>),
     /// Reply is a one-row dump `SUBNET OWNER`, empty on a miss.
     LookupAddr(Option<IpAddr>),
+    /// `REQ_DNS_FORWARD`: the new upstreams, unparsed. Acked `0`, `-1` for
+    /// a bad value (nothing changes), `-2` when the DNS stub is off.
+    DnsForward(Vec<String>),
+    /// `REQ_KEEPALIVE`.
+    Keepalive,
     /// Handler failed; caller drops the connection.
     Drop,
 }
@@ -293,9 +314,11 @@ pub(crate) fn check_gate(conn: &Connection, line: &[u8]) -> Result<Request, Disp
 
     let req = Request::from_id(reqno).ok_or(DispatchError::UnknownRequest)?;
 
-    // `None` = all requests allowed.
+    // `None` = all requests allowed. `DORMANT` may stand right before the
+    // `ACK` it modifies (an `OnDemand` node dialling while asleep).
     if let Some(allowed) = conn.allow_request
         && allowed != req
+        && !(allowed == Request::Ack && req == Request::Dormant)
     {
         return Err(DispatchError::Unauthorized);
     }
@@ -758,6 +781,9 @@ pub(crate) fn send_ack(
     {
         opts |= ConnOptions::CLAMP_MSS;
     }
+    if myself_options.contains(ConnOptions::DOORBELL) {
+        opts |= ConnOptions::DOORBELL;
+    }
     conn.options = opts;
 
     // Per-host > global > RTT (fallback, not min).
@@ -920,6 +946,7 @@ pub(crate) fn handle_control(conn: &mut Connection, line: &[u8]) -> (DispatchRes
         Some(REQ_DUMP_SUBNETS) => (DispatchResult::DumpSubnets, false),
         Some(REQ_DUMP_CONNECTIONS) => (DispatchResult::DumpConnections, false),
         Some(REQ_RETRY) => (DispatchResult::Retry, false),
+        Some(REQ_KEEPALIVE) => (DispatchResult::Keepalive, false),
         Some(REQ_PURGE) => (DispatchResult::Purge, false),
         Some(REQ_SET_DEBUG) => {
             // Level is the 3rd token; negative values are a valid
@@ -940,6 +967,15 @@ pub(crate) fn handle_control(conn: &mut Connection, line: &[u8]) -> (DispatchRes
         Some(REQ_LOOKUP_ADDR) => {
             let addr = nth_token(line, 2).and_then(|s| s.parse().ok());
             (DispatchResult::LookupAddr(addr), false)
+        }
+        Some(REQ_DNS_FORWARD) => {
+            let values = line
+                .split(u8::is_ascii_whitespace)
+                .filter(|t| !t.is_empty())
+                .skip(2)
+                .map(|t| String::from_utf8_lossy(t).into_owned())
+                .collect();
+            (DispatchResult::DnsForward(values), false)
         }
         Some(REQ_LOG) => {
             // Level is the 3rd token, default 0 if missing. Colorize

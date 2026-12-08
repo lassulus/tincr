@@ -16,6 +16,8 @@ use std::io;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant, SystemTime};
 
+use super::dormant::DORMANT_TIMEOUT;
+
 use crate::outgoing::OutState;
 use crate::script::{ScriptEnv, ScriptResult};
 use crate::{invitation_serve, log_tap, reload, script};
@@ -113,6 +115,18 @@ impl Daemon {
                             conn.name, conn.hostname);
                 // terminate() keys DEL_EDGE on conn.active.
                 self.terminate(id);
+                continue;
+            }
+
+            // A doorbell is never pinged from here: the relay waits for the
+            // sleeper's keepalive, and an asleep sleeper runs no sweep.
+            if conn.dormant.parked() {
+                if stale > DORMANT_TIMEOUT {
+                    log::info!(target: "tincd::conn",
+                               "No keepalive from dormant {} ({}) in {} seconds",
+                               conn.name, conn.hostname, stale.as_secs());
+                    self.terminate(id);
+                }
                 continue;
             }
 
@@ -553,8 +567,13 @@ impl Daemon {
     /// Network-came-back button (SIGALRM, `tinc retry`): zero outgoing backoff,
     /// fire retry timers now, and kick the ping sweep so connects stuck on a
     /// pre-suspend fd are reaped this turn. Otherwise a laptop suspended past
-    /// `MaxTimeout` waits up to 15 minutes.
+    /// `MaxTimeout` waits up to 15 minutes. A sleeping `OnDemand` daemon
+    /// stays asleep and only looks for the closest doorbell again.
     pub(super) fn on_retry(&mut self) {
+        if self.ondemand.as_ref().is_some_and(|od| od.asleep) {
+            self.ondemand_retry();
+            return;
+        }
         // Zero backoff and wake waiting slots. Dialing ones are left alone.
         for outgoing in self.outgoings.values_mut() {
             outgoing.timeout = 0;
@@ -626,7 +645,7 @@ impl Daemon {
         self.settings = settings;
 
         if let Some(dns) = &mut self.dns {
-            dns.aliases = setup::load_aliases(&self.hosts);
+            (dns.aliases, dns.hosts) = setup::load_host_names(&self.hosts);
         }
 
         // Operator may have run `tinc invite` since boot.
