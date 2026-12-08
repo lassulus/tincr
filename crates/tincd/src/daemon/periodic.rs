@@ -806,10 +806,11 @@ impl Daemon {
         true
     }
 
-    /// Periodic SPTPS rekey: restart every validkey tunnel via
-    /// `send_req_key`. Fresh `Sptps` (not in-band `force_kex`) so
-    /// `outseqno` and the replay window restart from zero.
-    /// Defense-in-depth behind `on_tunnel_housekeeping_tick`.
+    /// Periodic SPTPS rekey of every validkey tunnel, in-band like C's
+    /// `sptps_force_kex`: data keeps flowing under the old key while the
+    /// handshake travels the meta path, so a stalled relay cannot take a
+    /// working UDP path down. A rekey still in flight from the last
+    /// expiry falls back to a fresh session via `send_req_key`.
     pub(super) fn on_keyexpire(&mut self) {
         log::info!(target: "tincd", "Expiring symmetric keys");
 
@@ -823,7 +824,21 @@ impl Daemon {
 
         let mut nw = false;
         for nid in pending {
-            nw |= self.send_req_key(nid);
+            let kex = self
+                .dp
+                .tunnels
+                .get_mut(&nid)
+                .and_then(|t| t.sptps.as_deref_mut())
+                .map(|s| s.force_kex(&mut tinc_crypto::os_rng()));
+            if let Some(Ok(outs)) = kex {
+                for o in outs {
+                    if let tinc_sptps::Output::Wire { record_type, bytes } = o {
+                        nw |= self.send_sptps_data(nid, record_type, &bytes).needs_write;
+                    }
+                }
+            } else {
+                nw |= self.send_req_key(nid);
+            }
         }
         if nw {
             self.maybe_set_write_any();
