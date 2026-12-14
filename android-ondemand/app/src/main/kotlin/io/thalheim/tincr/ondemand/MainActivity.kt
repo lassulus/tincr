@@ -38,6 +38,7 @@ class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var toggle: Switch
     private lateinit var peers: EditText
+    private lateinit var hostsUrl: EditText
     private lateinit var idle: EditText
     private lateinit var message: TextView
     private lateinit var hint: TextView
@@ -82,6 +83,11 @@ class MainActivity : Activity() {
             hint = "ConnectTo node names, space-separated"
             setSingleLine()
         }
+        hostsUrl = EditText(this).apply {
+            hint = "https://…/hosts.tar.gz (optional)"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            setSingleLine()
+        }
         idle = EditText(this).apply {
             hint = "idle timeout (minutes)"
             inputType = InputType.TYPE_CLASS_NUMBER
@@ -105,6 +111,7 @@ class MainActivity : Activity() {
             setPadding(pad, pad, pad, pad)
             listOf(
                 status, toggle, hint, vpnSettings, label("Peers to dial (closest wins)", pad), peers,
+                label("Hosts URL (tarball of all host files)", pad), hostsUrl,
                 label("Idle timeout (minutes)", pad), idle, importButton, message,
             ).forEach { addView(it) }
         }
@@ -116,6 +123,7 @@ class MainActivity : Activity() {
             }
         )
         peers.setText(settings.peers.joinToString(" "))
+        hostsUrl.setText(settings.hostsUrl)
         idle.setText(((settings.idleSeconds + 59) / 60).toString())
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -178,6 +186,7 @@ class MainActivity : Activity() {
 
     private fun save() {
         settings.peers = peers.text.toString().split(Regex("[\\s,]+")).filter { it.isNotEmpty() }
+        settings.hostsUrl = hostsUrl.text.toString()
         idle.text.toString().toIntOrNull()?.takeIf { it > 0 }?.let { settings.idleSeconds = it * 60 }
     }
 
@@ -244,11 +253,12 @@ class MainActivity : Activity() {
                 bg.post {
                     val result = runCatching {
                         contentResolver.openInputStream(uri)!!.use { ConfigImport.fromZip(it, settings.dir) }
-                        TincConf.connectTo(settings.dir)
+                        TincConf.connectTo(settings.dir) to NetworkConfig.load(settings.dir).hostsUrl
                     }
                     runOnUiThread {
-                        result.onSuccess { found ->
+                        result.onSuccess { (found, url) ->
                             if (found.isNotEmpty()) peers.setText(found.joinToString(" "))
+                            url?.let { hostsUrl.setText(it) }
                             save()
                             setNote("Config imported.")
                         }.onFailure { setNote("Import failed: ${it.message}") }
