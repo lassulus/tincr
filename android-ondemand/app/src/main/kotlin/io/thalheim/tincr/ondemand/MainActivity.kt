@@ -106,12 +106,16 @@ class MainActivity : Activity() {
             text = "Import config (zip)"
             setOnClickListener { pickZip() }
         }
+        val updateHosts = Button(this).apply {
+            text = "Update hosts"
+            setOnClickListener { updateHosts() }
+        }
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(pad, pad, pad, pad)
             listOf(
                 status, toggle, hint, vpnSettings, label("Peers to dial (closest wins)", pad), peers,
-                label("Hosts URL (tarball of all host files)", pad), hostsUrl,
+                label("Hosts URL (tarball of all host files)", pad), hostsUrl, updateHosts,
                 label("Idle timeout (minutes)", pad), idle, importButton, message,
             ).forEach { addView(it) }
         }
@@ -236,6 +240,21 @@ class MainActivity : Activity() {
             Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/zip"),
             REQ_IMPORT,
         )
+    }
+
+    private fun updateHosts() {
+        save()
+        val url = settings.hostsUrl
+        if (url.isEmpty()) return setNote("Enter a hosts URL first.")
+        setNote("Updating hosts…")
+        bg.post {
+            val result = runCatching { HostsPull.update(settings.dir, url) }
+            runOnUiThread {
+                result.onSuccess { count ->
+                    setNote(if (count == null) "Hosts unchanged." else "Hosts updated: $count host files.")
+                }.onFailure { setNote("Hosts update failed: ${it.message}") }
+            }
+        }
     }
 
     private fun setNote(text: String) {
