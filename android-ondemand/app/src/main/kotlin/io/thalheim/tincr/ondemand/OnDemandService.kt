@@ -95,8 +95,15 @@ class OnDemandService : VpnService() {
             return START_NOT_STICKY
         }
         if (intent?.action == Keepalive.ACTION) {
-            keepalive?.let { k -> thread(name = "tincr-keepalive") { k.fire() } }
-            return START_STICKY
+            val k = keepalive
+            if (k != null) {
+                thread(name = "tincr-keepalive") { k.fire() }
+                return START_STICKY
+            }
+            // Switching off cancels the alarm, so it only fires without a
+            // keepalive when Android killed the process while on (low memory)
+            // and did not restart the service: start the VPN again.
+            Log.i(TAG, "keepalive alarm found the VPN gone, starting it again")
         }
         Log.i(TAG, "start command")
         // Refused e.g. while the VPN grant is not visible to the FGS check yet:
