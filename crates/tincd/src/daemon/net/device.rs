@@ -121,6 +121,12 @@ impl Daemon {
                         // or falls through to immediate send for the
                         // cold path (no `path.target()`).
                         if let Some(frame) = arena.slot_mut(i).get_mut(..n) {
+                            if self
+                                .device
+                                .directed_read(frame, &self.subnets, self.dns.as_ref())
+                            {
+                                self.ondemand_wake(frame);
+                            }
                             nw |= self.forward_packet(frame, None);
                         }
                     }
@@ -197,6 +203,16 @@ impl Daemon {
                             // raw IP payload we got from the kernel.
                             let myself_tunnel = self.dp.tunnels.entry(self.myself).or_default();
                             myself_tunnel.stats.add_in(1, len as u64);
+                            // One flow, so the first chunk speaks for all.
+                            if let Some(first) = tso_lens.first().and_then(|&n| scratch.get(..n))
+                                && self.device.directed_read(
+                                    first,
+                                    &self.subnets,
+                                    self.dns.as_ref(),
+                                )
+                            {
+                                self.ondemand_wake(first);
+                            }
 
                             // TSO is single-flow, so every chunk shares a destination and the route
                             // lookup amortises via `last_routes[]`; `forward_packet` still runs per
@@ -382,7 +398,8 @@ impl Daemon {
         // `gro_bucket = None` and fall through to the immediate
         // write. `data` is `[synth eth(14)][IP]`; the helper skips
         // the eth header.
-        self.device.deliver(&mut self.dp.gro_bucket, data);
+        self.device
+            .deliver(&mut self.dp.gro_bucket, data, &self.subnets);
     }
 
     /// TX fast-path attempt for one super: `true` if sealed and shipped, `false` if

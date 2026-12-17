@@ -52,6 +52,7 @@ use super::DataPlane;
 use super::intervals::HOUSEKEEP_SWEEP;
 use super::intervals::PERIODIC_TICK;
 use super::net::devio::DeviceIo;
+use super::ondemand::OnDemand;
 use super::settings::{
     DaemonSettings, RoutingMode, load_settings, parse_bind_addr, parse_connect_to_from_config,
     parse_subnets_from_config,
@@ -783,6 +784,13 @@ impl Daemon {
         // TAP-ish device + Mode=router → kernel emits/expects eth
         // frames but our routing layer ignores MACs. The stamp writes
         // a valid dst-MAC on the way to the device.
+        // The kernel wants ARP or NDP answered before it sends the packet
+        // that would wake us.
+        if settings.on_demand && device_mode == tinc_device::Mode::Tap {
+            return Err(SetupError::Config(
+                "OnDemand does not work with a TAP device".into(),
+            ));
+        }
         let overwrite_mac =
             device_mode == tinc_device::Mode::Tap && settings.routing_mode == RoutingMode::Router;
         // Locally-administered placeholder; SIOCGIFHWADDR seeds from
@@ -895,11 +903,13 @@ impl Daemon {
             log::info!(target: "tincd", "Invitation key loaded");
         }
 
+        let ondemand = settings.on_demand.then(|| OnDemand::new(&mut timers));
+
         log::info!(target: "tincd", "Ready");
 
         let mut daemon = Self {
             conns: SlotMap::with_key(),
-            device: DeviceIo::new(device),
+            device: DeviceIo::new(device, settings.on_demand),
             control,
             listeners: listener_slots,
             // Seed with now: a zero seed would tarpit the first burst
@@ -985,6 +995,7 @@ impl Daemon {
             tx_snap: None,
             shards: shard_runtime,
             tunnel_handles: IntHashMap::default(),
+            ondemand,
         };
 
         // proxy host pre-resolve. Non-blocking; literal IPs
@@ -992,6 +1003,10 @@ impl Daemon {
         // the very first dial without waiting one tick.
         daemon.request_proxy_resolve();
 
+        // Asleep from the start: `add_outgoing` below only registers.
+        if daemon.ondemand.is_some() {
+            daemon.timers.suspend(TimerWhat::runs_asleep);
+        }
         for peer in connect_to {
             daemon.add_outgoing(peer, OutOrigin::ConfigConnectTo);
         }

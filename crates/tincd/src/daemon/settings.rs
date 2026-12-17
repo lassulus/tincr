@@ -238,6 +238,13 @@ pub struct DaemonSettings {
     /// unreachable. For laptops that don't want a configured-but-
     /// unconnected tun0 hanging around. Non-reloadable.
     pub device_standby: bool,
+    /// `OnDemand` (Rust extension). No meta connections until the
+    /// device has a packet for the VPN; asleep again after
+    /// `idle_timeout`. Router mode only. Non-reloadable.
+    pub on_demand: bool,
+    /// `IdleTimeout` seconds without data traffic before an
+    /// `OnDemand` daemon goes back to sleep. Default 300.
+    pub idle_timeout: u32,
 
     /// `UPnP = yes|udponly|no`. When
     /// not `No`, spawns a background thread that asks the LAN gateway
@@ -312,6 +319,7 @@ impl DaemonSettings {
             "Proxy" => proxy,
             "UDPRcvBuf/UDPSndBuf/FWMark/BindToInterface" => sockopts,
             "DeviceStandby" => device_standby,
+            "OnDemand" => on_demand,
             "UPnP" => upnp,
             "UPnPDiscoverWait" => upnp_discover_wait,
             "UPnPRefreshPeriod" => upnp_refresh_period,
@@ -368,6 +376,8 @@ impl Default for DaemonSettings {
             global_pmtu: None,
             global_weight: None,
             device_standby: false,
+            on_demand: false,
+            idle_timeout: 300,
             upnp: UpnpMode::No,
             upnp_discover_wait: 5,
             upnp_refresh_period: 60,
@@ -404,6 +414,9 @@ fn parse_reloadable(config: &tinc_conf::Config, settings: &mut DaemonSettings) {
     cfg_int!(config, "Weight", i32, |v| settings.global_weight = Some(v));
     cfg_int!(config, "MaxTimeout", u32, |v| if v >= 1 {
         settings.maxtimeout = v.min(MAX_DURATION_SECS);
+    });
+    cfg_int!(config, "IdleTimeout", u32, |v| {
+        settings.idle_timeout = v.clamp(1, MAX_DURATION_SECS);
     });
     cfg_bool!(config, "DecrementTTL" => settings.decrement_ttl);
     cfg_bool!(config, "TunnelServer" => settings.tunnelserver);
@@ -725,6 +738,31 @@ pub(crate) fn load_settings(config: &tinc_conf::Config) -> Result<DaemonSettings
         settings.upnp_refresh_period = v.clamp(1, MAX_DURATION_SECS);
     });
 
+    // OnDemand. Non-reloadable: the timers start suspended at setup.
+    cfg_bool!(config, "OnDemand" => settings.on_demand);
+    if settings.on_demand {
+        let clash = if settings.routing_mode != RoutingMode::Router {
+            Some("requires Mode = router")
+        } else if settings.device_standby {
+            // tinc-up waits for a peer and the wake waits for a packet
+            // from the interface tinc-up configures.
+            Some("does not work with DeviceStandby")
+        } else if settings.upnp != UpnpMode::No {
+            Some("does not work with UPnP, whose thread never sleeps")
+        } else {
+            None
+        };
+        if let Some(why) = clash {
+            return Err(SetupError::Config(format!("OnDemand {why}")));
+        }
+        // Shard workers poll every 100 ms and deliver packets past the
+        // idle accounting.
+        if settings.shards.is_some_and(|n| n > 1) {
+            log::warn!(target: "tincd", "OnDemand: ignoring Shards, using 1");
+        }
+        settings.shards = Some(1);
+    }
+
     Ok(settings)
 }
 
@@ -733,6 +771,21 @@ mod tests {
     use super::*;
 
     /// `parse_bind_addr`: `"HOST [PORT]"`. Port optional, defaults
+    #[test]
+    fn on_demand_rejects_what_keeps_it_awake() {
+        let load = |extra: &str| load_settings(&cfg(&["OnDemand = yes", extra]));
+        let s = load("Shards = 4").unwrap();
+        assert!(s.on_demand);
+        assert_eq!(s.shards, Some(1));
+        for clash in ["Mode = switch", "DeviceStandby = yes", "UPnP = yes"] {
+            let err = load(clash).err().map(|e| e.to_string());
+            assert!(
+                err.as_deref().is_some_and(|e| e.contains("OnDemand")),
+                "{clash}: {err:?}"
+            );
+        }
+    }
+
     /// to global.
     #[test]
     fn parse_bind_addr_cases() {
