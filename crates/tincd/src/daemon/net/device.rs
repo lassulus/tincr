@@ -382,22 +382,7 @@ impl Daemon {
         // `gro_bucket = None` and fall through to the immediate
         // write. `data` is `[synth eth(14)][IP]`; the helper skips
         // the eth header.
-        helpers::gro_offer_or_write(self.device.as_mut(), &mut self.dp.gro_bucket, data);
-    }
-
-    /// Ship the GRO bucket. `bucket.flush()` finalizes `vnet_hdr` +
-    /// IP totlen/csum; `device.write_super` is a raw fd write.
-    /// `Unsupported` here means `gro_enabled` was wrong at setup
-    /// (the gate is supposed to make this unreachable). Log at
-    /// `warn` not `debug`: it's a daemon bug, not a transient.
-    pub(super) fn gro_flush(&mut self, bucket: &mut tinc_device::GroBucket) {
-        if let Some(buf) = bucket.flush()
-            && let Err(e) = self.device.write_super(buf)
-        {
-            log::warn!(target: "tincd::net",
-                       "GRO super write failed: {e} — \
-                        gro_enabled gate let a non-vnet device through?");
-        }
+        self.device.deliver(&mut self.dp.gro_bucket, data);
     }
 
     /// TX fast-path attempt for one super: `true` if sealed and shipped, `false` if

@@ -589,7 +589,7 @@ impl Daemon {
     /// magic IP and a reply was written, so the caller skips `route()`; `false`
     /// after ~5 byte compares otherwise. The caller has checked
     /// `self.dns.is_some()`; the take/put-back avoids the borrow conflict with
-    /// `device.write(&self)` and moves only two `Option<IpAddr>` and a
+    /// the device write and moves only two `Option<IpAddr>` and a
     /// `String`.
     fn try_dns_intercept(&mut self, data: &[u8]) -> bool {
         let Some(cfg) = self.dns.take() else {
@@ -612,7 +612,7 @@ impl Daemon {
             let frame = dns::wrap_v4(data, &reply, dns_ip, src, sport);
             log::debug!(target: "tincd::dns",
                         "reply {} bytes to {src}:{sport}", reply.len());
-            if let Err(e) = self.device.write(&frame) {
+            if let Err(e) = self.device.reply(&frame) {
                 log::debug!(target: "tincd::dns",
                             "device write failed: {e}");
             }
@@ -630,7 +630,7 @@ impl Daemon {
             let frame = dns::wrap_v6(data, &reply, &dns_ip, &src, sport);
             log::debug!(target: "tincd::dns",
                         "reply {} bytes to [{src}]:{sport}", reply.len());
-            if let Err(e) = self.device.write(&frame) {
+            if let Err(e) = self.device.reply(&frame) {
                 log::debug!(target: "tincd::dns",
                             "device write failed: {e}");
             }

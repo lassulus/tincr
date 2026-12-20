@@ -19,7 +19,6 @@ use gossip::GraphDirty;
 use slotmap::SlotMap;
 use tinc_conf::HostDirs;
 use tinc_crypto::sign::SigningKey;
-use tinc_device::Device;
 use tinc_proto::AddrStr;
 
 use crate::conn::Connection;
@@ -66,6 +65,7 @@ use crate::shard::NodeView;
 use crate::shard::TunnelHandles;
 use crate::shard::TxSnapshot;
 use crate::shard::runtime::ShardRuntime;
+use net::devio::DeviceIo;
 pub(crate) use settings::{
     load_settings, parse_connect_to_from_config, parse_subnets_from_config, read_sptps_kex,
 };
@@ -203,9 +203,8 @@ pub struct Daemon {
     pub(crate) conns: SlotMap<ConnId, Connection>,
 
     // substrate.
-    /// The TUN/TAP. `Box<dyn>` - the variant (`Dummy`/`Tun`/`Fd`/
-    /// `Raw`/`Bsd`) is chosen at setup time by `DeviceType`.
-    pub(crate) device: Box<dyn Device>,
+    /// The TUN/TAP chosen by `DeviceType`.
+    pub(crate) device: DeviceIo,
 
     /// The control listener.
     pub(crate) control: ControlSocket,

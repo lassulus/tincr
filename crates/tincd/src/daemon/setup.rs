@@ -51,6 +51,7 @@ use crate::subnet_tree::SubnetTree;
 use super::DataPlane;
 use super::intervals::HOUSEKEEP_SWEEP;
 use super::intervals::PERIODIC_TICK;
+use super::net::devio::DeviceIo;
 use super::settings::{
     DaemonSettings, RoutingMode, load_settings, parse_bind_addr, parse_connect_to_from_config,
     parse_subnets_from_config,
@@ -898,7 +899,7 @@ impl Daemon {
 
         let mut daemon = Self {
             conns: SlotMap::with_key(),
-            device,
+            device: DeviceIo::new(device),
             control,
             listeners: listener_slots,
             // Seed with now: a zero seed would tarpit the first burst
