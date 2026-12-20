@@ -5,6 +5,7 @@
 use std::env;
 use std::fs;
 use std::net::{SocketAddr, TcpStream, UdpSocket};
+use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -88,12 +89,15 @@ fn ondemand_pair_with(netns: NetNs, tmp: &TmpGuard, alice_conf: &str, bob_host: 
 const DNS_ADDR: &str = "10.42.0.53";
 
 /// Upstream on `lo` answering every query with one A record, 192.0.2.7.
-fn fake_resolver() -> u16 {
+/// Reports the source port of each query.
+fn fake_resolver() -> (u16, Receiver<u16>) {
     let sock = UdpSocket::bind("127.0.0.1:0").expect("bind resolver");
     let port = sock.local_addr().expect("resolver addr").port();
+    let (seen, ports) = mpsc::channel();
     thread::spawn(move || {
         let mut buf = [0u8; 512];
         while let Ok((n, from)) = sock.recv_from(&mut buf) {
+            let _ = seen.send(from.port());
             let mut a = buf[..n].to_vec();
             a[2..4].copy_from_slice(&0x8180u16.to_be_bytes()); // QR RD RA
             a[6..8].copy_from_slice(&1u16.to_be_bytes()); // ANCOUNT
@@ -101,19 +105,20 @@ fn fake_resolver() -> u16 {
             let _ = sock.send_to(&a, from);
         }
     });
-    port
+    (port, ports)
 }
 
 /// Alice with the DNS stub for `*.mesh`, forwarding the rest to
 /// [`fake_resolver`]. Her hosts/bob names his address, as real ones do.
-fn dns_pair(netns: NetNs, tmp: &TmpGuard) -> TunPair {
-    let port = fake_resolver();
-    ondemand_pair_with(
+fn dns_pair(netns: NetNs, tmp: &TmpGuard) -> (TunPair, Receiver<u16>) {
+    let (port, ports) = fake_resolver();
+    let pair = ondemand_pair_with(
         netns,
         tmp,
         &format!("DNSAddress = {DNS_ADDR}\nDNSSuffix = mesh\nDNSForward = 127.0.0.1:{port}\n"),
         "Subnet = 10.42.0.2/32\n",
-    )
+    );
+    (pair, ports)
 }
 
 /// One A query to the stub; asserts a single answer `want`.
@@ -147,12 +152,16 @@ fn ondemand_dns_does_not_wake() {
         return;
     };
     let tmp = tmp!("ondemand-dns");
-    let pair = dns_pair(netns, &tmp);
+    let (pair, ports) = dns_pair(netns, &tmp);
     thread::sleep(Duration::from_secs(1));
 
     dns_ask("alice.mesh", [10, 42, 0, 1], &pair.alice);
     dns_ask("bob.mesh", [10, 42, 0, 2], &pair.alice);
     dns_ask("example.com", [192, 0, 2, 7], &pair.alice);
+    dns_ask("example.org", [192, 0, 2, 7], &pair.alice);
+    let ports: Vec<u16> = ports.try_iter().collect();
+    assert_eq!(ports.len(), 2, "{ports:?}");
+    assert_ne!(ports[0], ports[1], "one source port for every query");
     let addr: SocketAddr = format!("{DNS_ADDR}:53").parse().unwrap();
     assert!(TcpStream::connect_timeout(&addr, Duration::from_secs(2)).is_err());
     assert_quiet(&pair.alice, 2);
@@ -168,7 +177,7 @@ fn ondemand_dns_does_not_keep_awake() {
         return;
     };
     let tmp = tmp!("ondemand-dns-idle");
-    let pair = dns_pair(netns, &tmp);
+    let (pair, _ports) = dns_pair(netns, &tmp);
     first_ping_ok(&pair.alice, &pair.bob);
     // IdleTimeout = 3, checked every second; lookups every 0.3 s meanwhile.
     let slept = try_poll(Duration::from_secs(8), || {

@@ -119,8 +119,8 @@ pub enum IoWhat {
     Udp(u8),
     /// Shard worker punt eventfd (index into the worker vec).
     ShardPunt(u8),
-    /// `DNSForward` socket: 0 = IPv4, 1 = IPv6.
-    DnsUpstream(u8),
+    /// Socket of the `DNSForward` query with this upstream ID.
+    DnsUpstream(u16),
 }
 
 /// Timer dispatch tags.
@@ -321,7 +321,7 @@ pub struct Daemon {
     /// re-running that mid-daemon is the same can-of-worms as
     /// `DeviceType` reload.
     pub(crate) dns: Option<DnsConfig>,
-    /// `DNSForward` sockets and queries in flight.
+    /// `DNSForward` queries in flight, with their sockets.
     pub(crate) dns_fwd: dns_forward::DnsForward,
 
     /// Anti-loop dedup for flooded ADD/DEL messages. Handlers call `seen.check(body)`
