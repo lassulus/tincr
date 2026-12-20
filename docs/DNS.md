@@ -5,7 +5,7 @@ you would otherwise type `10.21.0.7`. tincd answers these lookups
 itself from the addresses each node announces.
 
 Only your own node needs tincr for this. The other nodes, including
-ones running the original tinc implementation, need no change.
+ones running the original tinc implementation, work as they are.
 
 ## Enable it
 
@@ -24,8 +24,8 @@ DNSSuffix  = mesh
 Then tell your system to use it, as described under
 [System setup](#system-setup).
 
-tincd needs no port 53 for this, so it runs next to `systemd-resolved`
-or any other local resolver.
+tincd answers only on `DNSAddress`, so it runs next to
+`systemd-resolved` or any other local resolver.
 
 ## Which names resolve
 
@@ -34,14 +34,15 @@ or any other local resolver.
 | `alice.mesh` | Every single address (`/32` or `/128` `Subnet`) of node `alice`. |
 | An alias | `Alias = web` in `hosts/alice` makes `web.mesh` resolve to `alice`. An alias may contain dots: `printer.office.mesh`. |
 | Reverse lookup of a node address | The node's name, so `who`, `last` and `journalctl` show names. |
-| Any other name | "Not found", unless `DNSForward` is set. |
+| Any other name | "Not found", or the answer of a `DNSForward` resolver. |
 
-A wider subnet such as `10.0.0.0/24` is a route and has no name.
+Names exist for single addresses only. A wider subnet such as
+`10.0.0.0/24` is a route.
 
 ## System setup
 
-tincd does not change `/etc/resolv.conf`. Configure your resolver to
-send only `mesh` lookups to `DNSAddress`. In `tinc-up` the values are
+Configure your resolver to send `mesh` lookups to `DNSAddress` and
+keep all other names where they go today. In `tinc-up` the values are
 available as `$DNS_ADDR`, `$DNS_ADDR6` and `$DNS_SUFFIX`.
 
 **systemd-resolved**, in `tinc-up`:
@@ -52,13 +53,18 @@ resolvectl domain "$INTERFACE" "~$DNS_SUFFIX" "$DNS_SUFFIX"
 ```
 
 The second line also makes the short form work: `ssh alice`.
+systemd-resolved sends reverse lookups to tincd for addresses in the
+subnet of the tinc interface. For other mesh ranges add a domain such
+as `"~21.10.in-addr.arpa"` to the second line.
 
 **NixOS:** the [NixOS module](NIXOS.md) sets this up for you.
 
-**dnsmasq:**
+**dnsmasq**, with the second line for reverse lookups in
+`10.21.0.0/16`:
 
 ```
 server=/mesh/10.21.0.53
+server=/21.10.in-addr.arpa/10.21.0.53
 ```
 
 **unbound:**
@@ -67,18 +73,21 @@ server=/mesh/10.21.0.53
 forward-zone:
   name: "mesh."
   forward-addr: 10.21.0.53
+forward-zone:
+  name: "21.10.in-addr.arpa."
+  forward-addr: 10.21.0.53
 ```
 
-**NetworkManager:** set `dns=systemd-resolved`, or use
-`ipv4.dns-search` with the domain `~mesh`.
+**NetworkManager:** set `dns=systemd-resolved` in
+`NetworkManager.conf` and use the `resolvectl` lines above.
 
 ## Forwarding other names
 
 On a desktop the resolver sends only `mesh` names to tincd and all
-other names to your normal DNS server. Android cannot split lookups
-this way. Once the VPN is up, every lookup of the phone goes to
-`DNSAddress`, also the one for `example.com`. tincd would answer "not
-found", and the phone could no longer open any website.
+other names to your normal DNS server. Android sends every lookup of
+the phone to the VPN's DNS server, also the one for `example.com`. On
+its own tincd answers those with "not found", and websites stop
+loading.
 
 `DNSForward` solves this. tincd still answers `mesh` names itself and
 passes every other lookup on to the resolver you name:
@@ -93,13 +102,13 @@ the fastest answer. A resolver on another port is written as
 changed list.
 
 - **Pick a resolver outside the VPN.** Use the one of your Wi-Fi or
-  mobile network, or a public one. On Linux, check that no route sends
-  its address into the tinc interface.
+  mobile network, or a public one. On Linux, make sure its address is
+  routed outside the tinc interface.
 - **Changing networks:** a VPN app can replace the resolvers while
   tincd runs, for example when the phone moves from Wi-Fi to mobile
   data.
-- **`OnDemand`:** a lookup does not wake a sleeping node. The
-  connection that follows it does.
+- **`OnDemand`:** a sleeping node answers lookups while it stays
+  asleep. The connection that follows a lookup wakes it.
 - **Android Private DNS:** leave it on "Automatic" (the default) or
   "Off". With a provider hostname set, Android bypasses the VPN's DNS
   server and `mesh` names may stop resolving.
@@ -108,6 +117,6 @@ changed list.
 
 - One `DNSSuffix` per network.
 - A node name is a single label. Only an alias may contain dots.
-- Forwarded lookups are not cached and use UDP only, so a very large
-  answer that needs TCP fails.
-- Answers are not DNSSEC-signed.
+- Forwarding uses UDP and asks the resolver for every lookup. An
+  answer too large for UDP fails.
+- Answers are unsigned.
