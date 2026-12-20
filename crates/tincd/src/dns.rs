@@ -547,7 +547,7 @@ fn host_rr(q: &ParsedQuery<'_>, subnet: &Subnet) -> Option<Vec<u8>> {
 /// PTR: arpa qname → owner of the exact /32 or /128. Unlike the A/AAAA
 /// path, no `cfg.suffix` strip — the arpa namespace is its own thing.
 fn answer_ptr(q: &ParsedQuery<'_>, cfg: &DnsConfig, subnets: &SubnetTree) -> Vec<u8> {
-    let Some(owner) = ptr_owner(&q.qname, subnets) else {
+    let Some(owner) = ptr_owner(&q.qname, cfg, subnets) else {
         return build_error(q.id, q.rd, RCODE_NXDOMAIN, q.qname_wire, q.qtype);
     };
     // RDATA is the wire-encoded `<owner>.<suffix>.`
@@ -558,7 +558,7 @@ fn answer_ptr(q: &ParsedQuery<'_>, cfg: &DnsConfig, subnets: &SubnetTree) -> Vec
 }
 
 /// Lowercased owner of the exact /32 or /128 an arpa `qname` names.
-fn ptr_owner(qname: &str, subnets: &SubnetTree) -> Option<String> {
+fn ptr_owner(qname: &str, cfg: &DnsConfig, subnets: &SubnetTree) -> Option<String> {
     let owner = if let Some(ip) = parse_ptr_v4(qname) {
         // Reverse: lookup the EXACT /32 in the tree. `lookup_
         // ipv4` does longest-prefix-match, which would let a /24
@@ -584,7 +584,29 @@ fn ptr_owner(qname: &str, subnets: &SubnetTree) -> Option<String> {
     } else {
         None
     };
-    owner.map(str::to_ascii_lowercase)
+    owner
+        .map(str::to_ascii_lowercase)
+        .or_else(|| hosts_owner(qname, cfg))
+}
+
+/// Like [`ptr_owner`], from hosts/ files.
+fn hosts_owner(qname: &str, cfg: &DnsConfig) -> Option<String> {
+    let (v4, v6) = (parse_ptr_v4(qname), parse_ptr_v6(qname));
+    cfg.hosts
+        .iter()
+        .filter(|(_, subnets)| {
+            subnets.iter().any(|s| match *s {
+                Subnet::V4 {
+                    addr, prefix: 32, ..
+                } => Some(addr) == v4,
+                Subnet::V6 {
+                    addr, prefix: 128, ..
+                } => Some(addr) == v6,
+                _ => false,
+            })
+        })
+        .map(|(name, _)| name.clone())
+        .min()
 }
 
 /// Whether the stub answers this query itself instead of forwarding it
@@ -603,7 +625,7 @@ pub(crate) fn owns(dns: &[u8], cfg: &DnsConfig, subnets: &SubnetTree) -> bool {
         .is_some_and(|(head, tail)| {
             tail.eq_ignore_ascii_case(&cfg.suffix) && (head.is_empty() || head.ends_with('.'))
         });
-    under_suffix || (q.qtype == TYPE_PTR && ptr_owner(&q.qname, subnets).is_some())
+    under_suffix || (q.qtype == TYPE_PTR && ptr_owner(&q.qname, cfg, subnets).is_some())
 }
 
 /// One Resource Record. NAME echoed verbatim (wire format) — no
@@ -1127,6 +1149,13 @@ mod tests {
         let resp = answer(&q, &c, &t, "myself").unwrap();
         assert_eq!(u16::from_be_bytes([resp[6], resp[7]]), 1);
         assert_eq!(&resp[resp.len() - 4..], &[10, 0, 0, 7]);
+
+        let ptr = mk_query("9.0.0.10.in-addr.arpa", TYPE_PTR);
+        assert!(owns(&ptr, &c, &t));
+        let resp = answer(&ptr, &c, &t, "myself").unwrap();
+        let want = encode_name("bob.tinc.internal");
+        assert_eq!(&resp[resp.len() - want.len()..], &want[..]);
+        assert!(!owns(&mk_query("8.0.0.10.in-addr.arpa", TYPE_PTR), &c, &t));
     }
 
     #[test]
