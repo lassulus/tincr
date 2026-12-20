@@ -18,8 +18,10 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::outgoing::OutState;
 use crate::script::{ScriptEnv, ScriptResult};
+use crate::sleeper::Event;
 use crate::{invitation_serve, log_tap, reload, script};
 
+use super::ondemand::OnDemand;
 use super::setup;
 use crate::graph::NodeId;
 use crate::outgoing::OutOrigin;
@@ -149,6 +151,7 @@ impl Daemon {
                 log::info!(target: "tincd::conn",
                            "{conn_name} ({conn_hostname}) didn't respond \
                             to PING in {} seconds", stale.as_secs());
+                self.conn_mut(id).path_dead = true;
                 self.terminate(id);
                 continue;
             }
@@ -532,7 +535,7 @@ impl Daemon {
             }
             SignalWhat::Retry => {
                 log::info!(target: "tincd", "Got SIGALRM, retrying outgoing connections");
-                self.on_retry();
+                self.on_retry(None);
             }
         }
     }
@@ -541,9 +544,11 @@ impl Daemon {
     /// fire retry timers now, and kick the ping sweep so connects stuck on a
     /// pre-suspend fd are reaped this turn. Otherwise a laptop suspended past
     /// `MaxTimeout` waits up to 15 minutes. A sleeping `OnDemand` daemon
-    /// has nothing to retry and stays asleep.
-    pub(super) fn on_retry(&mut self) {
-        if self.ondemand.as_ref().is_some_and(|od| od.asleep) {
+    /// stays asleep and looks for a doorbell on the new network, named
+    /// by `network` if the front end has a name for it.
+    pub(super) fn on_retry(&mut self, network: Option<String>) {
+        self.sleeper_step(Event::NetworkChanged(network));
+        if self.ondemand.as_ref().is_some_and(OnDemand::asleep) {
             return;
         }
         // Zero backoff and wake waiting slots. Dialing ones are left alone.
@@ -744,6 +749,7 @@ impl Daemon {
             // The removed slot may have been the only connection.
             self.ondemand_conn_lost();
             self.ondemand_reloaded();
+            self.sleeper_reloaded();
         }
 
         // host file mtime check. Plus a changed key, which a pinned

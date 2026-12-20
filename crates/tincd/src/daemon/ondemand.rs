@@ -1,8 +1,9 @@
-//! `OnDemand = yes`: no meta connections and no running timers until the
-//! device has a packet for the VPN. That packet races all `ConnectTo`
-//! candidates and keeps the first to ACK. Packets without a route or key yet
-//! are held and replayed. After `IdleTimeout` seconds without directed
-//! unicast everything is closed and `epoll_wait` blocks.
+//! `OnDemand = yes`: asleep until the device has a packet for the VPN or
+//! the doorbell rings (`sleeper.rs`). Without a doorbell that packet
+//! races all `ConnectTo` candidates and keeps the first to ACK. Packets
+//! without a route or key yet are held and replayed. After `IdleTimeout`
+//! seconds without directed unicast every connection but the doorbell
+//! is closed and the timers are suspended.
 //!
 //! Sleep and wake lines log under [`LOG_TARGET`].
 
@@ -13,12 +14,14 @@ use std::mem;
 use std::time::{Duration, Instant};
 
 use super::net::devio::DeviceIo;
+use super::sleeper::SleeperShell;
 use super::{ConnId, Daemon, TimerWhat};
 use crate::event::{TimerHandle, Timers};
 use crate::graph::NodeId;
 use crate::outgoing::{OutOrigin, OutState, Outgoing, OutgoingId};
 use crate::packet::{ETH_P_IP, ETH_P_IPV6, ethertype};
 use crate::route_decide::RouteResult;
+use crate::sleeper::{Bell, Event};
 use crate::tunnel::TunnelState;
 use slotmap::SlotMap;
 use std::net::{IpAddr, SocketAddr};
@@ -42,7 +45,7 @@ struct Held {
 
 /// Sleep/wake state. `Some` on the daemon iff `OnDemand = yes`.
 pub(crate) struct OnDemand {
-    pub(crate) asleep: bool,
+    pub(super) sleeper: SleeperShell,
     idle_timer: TimerHandle,
     /// Armed while packets are held.
     hold_timer: Option<TimerHandle>,
@@ -54,10 +57,10 @@ pub(crate) struct OnDemand {
 }
 
 impl OnDemand {
-    pub(crate) fn new(timers: &mut Timers<TimerWhat>) -> Self {
+    pub(crate) fn new(timers: &mut Timers<TimerWhat>, doorbell_keepalive: Option<u32>) -> Self {
         let now = timers.now();
         Self {
-            asleep: true,
+            sleeper: SleeperShell::new(doorbell_keepalive, now),
             idle_timer: timers.add(TimerWhat::OnDemandIdle),
             hold_timer: None,
             last_active: now,
@@ -68,6 +71,10 @@ impl OnDemand {
 
     pub(crate) fn has_held(&self) -> bool {
         !self.held.is_empty()
+    }
+
+    pub(crate) const fn asleep(&self) -> bool {
+        self.sleeper.machine.asleep()
     }
 }
 
@@ -140,24 +147,39 @@ pub(crate) fn describe(data: &[u8]) -> String {
 }
 
 impl Daemon {
-    /// A directed unicast frame came from the device: resume the timers
-    /// and dial every outgoing slot.
+    /// A directed unicast frame came from the device.
     pub(in crate::daemon) fn ondemand_wake(&mut self, frame: &[u8]) {
+        if self.ondemand.as_ref().is_some_and(OnDemand::asleep) {
+            let why = format!("packet from the device: {}", describe(frame));
+            self.wake_up(Event::Traffic, &why);
+        }
+    }
+
+    /// `WAKE` on `id`: a relay holds a packet for us.
+    pub(super) fn ondemand_rung(&mut self, id: ConnId) {
+        let rings = |od: &OnDemand| od.sleeper.machine.rings(id);
+        if self.ondemand.as_ref().is_some_and(rings) {
+            let why = format!("WAKE from {}", self.conn(id).name);
+            self.wake_up(Event::Rung(id), &why);
+        }
+    }
+
+    /// Resume the timers and wake over the doorbell or by dialling.
+    fn wake_up(&mut self, event: Event<ConnId, String>, why: &str) {
+        // First: a phone's front end takes its wake lock on this line.
+        log::info!(target: LOG_TARGET, "Waking up: {why}");
         let now = self.timers.now();
-        let Some(od) = self.ondemand.as_mut().filter(|od| od.asleep) else {
-            return;
-        };
-        log::info!(target: LOG_TARGET,
-                   "Waking up: packet from the device: {}", describe(frame));
-        od.asleep = false;
-        od.woke_at = now;
-        od.last_active = now;
+        if let Some(od) = self.ondemand.as_mut() {
+            od.woke_at = now;
+            od.last_active = now;
+        }
         self.timers.resume();
         let check = self.idle_check_interval();
         if let Some(od) = &self.ondemand {
             self.timers.set(&od.idle_timer, check);
         }
-        self.ondemand_race();
+        self.sleeper_step(event);
+        self.ondemand_conn_lost();
     }
 
     /// Dial every idle `ConnectTo` slot at once. The first to reach
@@ -182,7 +204,7 @@ impl Daemon {
     /// candidates, dialling or connected, and park their slots. One
     /// meta connection is enough; data goes direct over UDP.
     pub(super) fn ondemand_race_won(&mut self, id: ConnId) {
-        if self.ondemand.as_ref().is_none_or(|od| od.asleep) {
+        if self.ondemand.as_ref().is_none_or(OnDemand::asleep) {
             return;
         }
         let is_connect_to = |o: Option<OutgoingId>, outgoings: &SlotMap<OutgoingId, Outgoing>| {
@@ -222,15 +244,15 @@ impl Daemon {
     /// `IdleTimeout` may have changed: check now and schedule by the new
     /// value.
     pub(super) fn ondemand_reloaded(&mut self) {
-        if self.ondemand.as_ref().is_some_and(|od| !od.asleep) {
+        if self.ondemand.as_ref().is_some_and(|od| !od.asleep()) {
             self.on_ondemand_idle();
         }
     }
 
-    /// The last `ConnectTo` conn died while awake: race all candidates
-    /// again instead of retrying only the one that failed.
+    /// The last `ConnectTo` conn died while awake, or we woke without
+    /// one: race all candidates instead of retrying only one.
     pub(super) fn ondemand_conn_lost(&mut self) {
-        if self.ondemand.as_ref().is_none_or(|od| od.asleep) {
+        if self.ondemand.as_ref().is_none_or(OnDemand::asleep) {
             return;
         }
         // Only an ACKed conn counts: `terminate` may have redialled
@@ -246,28 +268,31 @@ impl Daemon {
         }
     }
 
-    /// Close every peer connection, park the outgoing slots and suspend
-    /// the timers. Control connections stay.
+    /// Ask for a doorbell, close every other peer connection and suspend
+    /// the timers.
     fn ondemand_sleep(&mut self) {
         log::info!(target: LOG_TARGET,
                    "No traffic for {} seconds, going to sleep", self.settings.idle_timeout);
-        // Asleep first: `terminate` must not re-race. Idle slots do
-        // not redial; dropping a `Backoff` handle cancels its timer.
-        if let Some(od) = self.ondemand.as_mut() {
-            od.asleep = true;
-        }
+        let connect_to = |oid: Option<OutgoingId>| {
+            oid.and_then(|oid| self.outgoings.get(oid))
+                .is_some_and(|o| o.origin == OutOrigin::ConfigConnectTo)
+        };
+        // `ConnectTo` peers first: they can be dialled again.
+        let mut active: Vec<_> = self.conns.iter().filter(|(_, c)| c.active).collect();
+        active.sort_by_key(|(_, c)| !connect_to(c.outgoing));
+        let active = active
+            .into_iter()
+            .map(|(conn, c)| Bell {
+                conn,
+                peer: c.name.clone(),
+            })
+            .collect();
+        // Idle slots do not redial; dropping a `Backoff` handle cancels
+        // its timer.
         for o in self.outgoings.values_mut() {
             o.state = OutState::Idle;
         }
-        let peers: Vec<ConnId> = self
-            .conns
-            .iter()
-            .filter(|(_, c)| !c.control)
-            .map(|(id, _)| id)
-            .collect();
-        for id in peers {
-            self.terminate(id);
-        }
+        self.sleeper_step(Event::Idle { active });
         if let Some(od) = self.ondemand.as_mut() {
             od.held.clear();
             od.hold_timer = None;
@@ -346,7 +371,7 @@ impl Daemon {
         nw: &mut bool,
     ) -> bool {
         let now = self.timers.now();
-        let Some(od) = self.ondemand.as_ref().filter(|od| !od.asleep) else {
+        let Some(od) = self.ondemand.as_ref().filter(|od| !od.asleep()) else {
             return false;
         };
         let in_window = now < od.woke_at + HOLD_TIMEOUT;

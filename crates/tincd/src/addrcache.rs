@@ -229,6 +229,17 @@ impl AddressCache {
         addr
     }
 
+    /// Some addresses of this round were handed out and some are left.
+    pub(crate) fn mid_round(&self) -> bool {
+        let tail = self
+            .config
+            .iter()
+            .chain(&self.resolved)
+            .filter(|a| !self.recent.contains(a) && !self.known.contains(a))
+            .count();
+        (1..self.recent.len() + self.known.len() + tail).contains(&self.cursor)
+    }
+
     /// Record a working address. Moves it to the front of `recent`
     /// (or prepends if new), so the next round tries it first.
     /// Doesn't touch the cursor — callers reach this from a success

@@ -3,10 +3,6 @@
 //! per network unless `DoorbellKeepalive` fixes it.
 
 #![forbid(unsafe_code)]
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the sleeper that uses it comes next")
-)]
 
 use std::collections::HashMap;
 use std::mem;

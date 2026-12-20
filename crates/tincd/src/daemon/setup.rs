@@ -943,7 +943,9 @@ impl Daemon {
             log::info!(target: "tincd", "Invitation key loaded");
         }
 
-        let ondemand = settings.on_demand.then(|| OnDemand::new(&mut timers));
+        let ondemand = settings
+            .on_demand
+            .then(|| OnDemand::new(&mut timers, settings.doorbell_keepalive));
 
         log::info!(target: "tincd", "Ready");
 
@@ -1057,9 +1059,7 @@ impl Daemon {
         daemon.request_proxy_resolve();
 
         // Asleep from the start: `add_outgoing` below only registers.
-        if daemon.ondemand.is_some() {
-            daemon.timers.suspend(TimerWhat::runs_asleep);
-        }
+        daemon.sleeper_start();
         for peer in connect_to {
             daemon.add_outgoing(peer, OutOrigin::ConfigConnectTo);
         }

@@ -1,9 +1,10 @@
 //! Doorbell relay (`docs/design/ondemand.md`): one real `tincd` as the
-//! relay, and this process as the sleepers, speaking the meta protocol.
-//! No daemon can sleep behind a doorbell yet, so the relay's side of
-//! the protocol is driven by hand.
+//! relay, and this process as the sleepers, speaking the meta protocol
+//! by hand so every step of the relay's side can be placed. Real
+//! sleepers are in `netns/doorbell.rs`.
 
 use std::collections::VecDeque;
+use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::fd::{AsRawFd, OwnedFd};
@@ -497,6 +498,60 @@ fn refuses_past_the_cap() {
     last.send(&["66 600"]);
     assert_eq!(last.answer(), "66 0 600");
     assert!(rig.held("s100"));
+}
+
+/// A real sleeper at a full relay closes the refused connection and
+/// does not come back by itself at once. A network change makes it ask
+/// again, and by then a place is free.
+#[test]
+fn full_relay_refuses_a_real_sleeper() {
+    let tmp = TmpGuard::new("doorbell", "full");
+    let nodes: Vec<Node> = (0..100u8)
+        .map(|i| sleeper(&tmp, &format!("s{i:03}"), i, &[]))
+        .collect();
+    let mut alice = Node::new(tmp.path(), "alice", 0xA1).with_conf("OnDemand = yes\n");
+    let mut refs: Vec<&Node> = nodes.iter().collect();
+    refs.push(&alice);
+    let rig = rig(&tmp, &refs, &[], "PingTimeout = 20\n");
+    let mut held: Vec<Peer> = Vec::new();
+    for node in &nodes {
+        let mut p = Peer::dial(&rig.relay, node);
+        p.ask("66 600");
+        assert_eq!(p.answer(), "66 0 600", "{}", node.name);
+        held.push(p);
+    }
+
+    alice.write_config(&rig.relay, true);
+    alice.start();
+    poll_until(5 * SECOND, || {
+        let retrying = alice.log().contains("No doorbell, trying again in");
+        (retrying && rig.status("alice").is_empty()).then_some(())
+    });
+    assert!(alice.log().contains("relay does not hold our doorbell"));
+
+    drop(held.pop());
+    poll_until(5 * SECOND, || rig.status("s099").is_empty().then_some(()));
+    assert_eq!(alice.ctl().retry(), 0);
+    poll_until(5 * SECOND, || {
+        let parked = alice.log().contains("relay holds our doorbell");
+        (parked && rig.held("alice")).then_some(())
+    });
+}
+
+/// A relay known by host name only: the lookup's result is picked up
+/// although the timer that usually collects it is suspended.
+#[test]
+fn sleeper_dials_a_relay_by_host_name() {
+    let tmp = TmpGuard::new("doorbell", "dns");
+    let mut alice = Node::new(tmp.path(), "alice", 0xA1).with_conf("OnDemand = yes\n");
+    let rig = rig(&tmp, &[&alice], &[], "");
+    alice.write_config(&rig.relay, true);
+    let host = alice.confbase.join("hosts/relay");
+    let conf = fs::read_to_string(&host).unwrap();
+    fs::write(&host, conf.replace("127.0.0.1", "localhost")).unwrap();
+
+    alice.start();
+    poll_until(20 * SECOND, || rig.held("alice").then_some(()));
 }
 
 /// Only directed unicast rings: not multicast, not the broadcast

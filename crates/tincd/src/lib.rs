@@ -69,6 +69,7 @@ mod scriptworker;
 pub mod sd_notify;
 mod seen;
 pub mod shard;
+mod sleeper;
 mod socks;
 mod subnet_tree;
 mod tcp_tunnel;

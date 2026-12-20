@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use super::ondemand::OnDemand;
 use super::{ConnId, Daemon};
 
 use std::io;
@@ -11,11 +12,12 @@ use std::time::SystemTime;
 
 use crate::conn::{Connection, Doorbell, FeedResult, SptpsEvent};
 use crate::dispatch::{
-    CtlReq, DispatchError, DispatchResult, IdCtx, IdOk, check_gate, handle_control, handle_id,
-    record_body, send_ack,
+    CtlReq, DispatchError, DispatchResult, IdCtx, IdOk, check_gate, defer_ack, handle_control,
+    handle_id, record_body, send_ack,
 };
 use crate::invitation_serve::InvitePhase;
 use crate::keys;
+use crate::sleeper::Event;
 use crate::socks::Reply;
 use crate::tunnel::{MTU, Via};
 use crate::{clock, invitation_serve, socks};
@@ -28,6 +30,7 @@ use crate::dispatch::REQ_DUMP_EDGES;
 use crate::dispatch::REQ_DUMP_NODES;
 use crate::dispatch::REQ_DUMP_SUBNETS;
 use crate::dispatch::REQ_DUMP_TRAFFIC;
+use crate::dispatch::REQ_KEEPALIVE;
 use crate::dispatch::REQ_LOOKUP_ADDR;
 use crate::dispatch::REQ_PURGE;
 use crate::dispatch::REQ_RELOAD;
@@ -109,7 +112,7 @@ impl Daemon {
         let conn = self.conn_mut(id);
         match conn.feed(&mut os_rng()) {
             FeedResult::WouldBlock => return FeedDrain::Done,
-            FeedResult::Dead => {
+            FeedResult::Eof | FeedResult::Dead => {
                 self.terminate(id);
                 return FeedDrain::Done;
             }
@@ -177,7 +180,8 @@ impl Daemon {
                 | DispatchResult::DumpNodes
                 | DispatchResult::DumpEdges
                 | DispatchResult::Reload
-                | DispatchResult::Retry
+                | DispatchResult::Retry(_)
+                | DispatchResult::Keepalive
                 | DispatchResult::Purge
                 | DispatchResult::Disconnect(_)
                 | DispatchResult::DumpTraffic
@@ -359,9 +363,13 @@ impl Daemon {
                 let result = i32::from(!self.reload_configuration());
                 self.ctl_ack(id, REQ_RELOAD, result)
             }
-            DispatchResult::Retry => {
-                self.on_retry();
+            DispatchResult::Retry(network) => {
+                self.on_retry(network);
                 self.ctl_ack(id, REQ_RETRY, 0)
+            }
+            DispatchResult::Keepalive => {
+                let next = self.sleeper_keepalive();
+                self.ctl_ack(id, REQ_KEEPALIVE, next)
             }
             DispatchResult::Purge => {
                 let nw_purge = self.purge();
@@ -572,7 +580,13 @@ impl Daemon {
                     log::info!(target: "tincd::auth",
                                "SPTPS handshake completed with {} ({})",
                                conn.name, conn.hostname);
-                    if conn.allow_request == Some(Request::Ack) {
+                    if conn.allow_request != Some(Request::Ack) {
+                        continue;
+                    }
+                    if self.ondemand.as_ref().is_some_and(OnDemand::asleep) {
+                        // An `ACK` before `DORMANT` would activate the connection.
+                        defer_ack(conn, self.myself_options);
+                    } else {
                         let now = self.timers.now();
                         needs_write |= send_ack(
                             conn,
@@ -623,11 +637,21 @@ impl Daemon {
                             let conn = self.conn_mut(id);
                             Ok(conn.send(format_args!("{}", Request::Pong)))
                         }
+                        // The answer to our own `DORMANT`.
+                        Request::Dormant if self.ondemand.is_some() => {
+                            self.on_dormant_answer(id, body);
+                            Ok(false)
+                        }
                         Request::Dormant => self.on_dormant(id, body),
                         Request::Awake => Ok(self.on_awake(id)),
-                        // For a sleeper. We never are one to our peers.
-                        Request::Wake => Ok(false),
+                        Request::Wake => {
+                            self.ondemand_rung(id);
+                            Ok(false)
+                        }
                         Request::Pong => {
+                            if self.ondemand.is_some() {
+                                self.sleeper_step(Event::Pong(id));
+                            }
                             // Real clock, not `self.timers.now()`: that
                             // is cached at `tick()` before `epoll_wait`
                             // blocked, so it can be stale by up to one

@@ -276,8 +276,13 @@ ends set it, because C tinc copies a peer's options into its own edge.
 | `AWAKE` (68)          | sleeper → relay | This is an ordinary meta connection again.           |
 
 While it holds a doorbell, the relay announces the sleeper's subnets as
-its own at weight + 1000. See
-[`design/ondemand.md`](design/ondemand.md).
+its own at weight + 1000.
+
+A sleeper checks its doorbell with an ordinary `PING` at 1.5 times the
+interval it asked for and expects the `PONG` within `PingTimeout`. It
+sends another right after `AWAKE`. To change the interval it sends
+`DORMANT` again on the held connection.
+See [`design/ondemand.md`](design/ondemand.md).
 
 ## Data framing
 
@@ -332,12 +337,15 @@ yet; **DirectUDP** is the steady state. Any state returns to
 ## Control socket
 
 The control socket accepts the same requests as the original tinc
-implementation, each a line `18 <request> ...`. tincr adds two:
+implementation, each a line `18 <request> ...`. tincr adds three and
+extends one:
 
 | Request | Reply | Purpose |
 | ------- | ----- | ------- |
 | `18 16 <address>` | `18 16 <subnet> <owner>` rows, then `18 16` | The node the daemon routes `<address>` to. |
 | `18 17 [<server> ...]` | `18 17 <result>` | Replace the `DNSForward` list. An empty list turns forwarding off. A VPN front end sends the resolvers of the network underneath at start and on every network change. |
+| `18 18` | `18 18 <seconds>` | Check the doorbell now, or look for one if there is none. `<seconds>` is the time until the next check, `0` when none is planned and `-1` without `OnDemand`. |
+| `18 10 [<network>]` | `18 10 0` | Retry, as in the original. The optional `<network>` is an opaque id of up to 64 bytes without whitespace for the network the device is on. A sleeping node looks for a new doorbell and keeps one learned keepalive interval per id. |
 
 `<result>` of request 17 is `0` when the list was replaced, `-1` when
 a server fails to parse as `IP[:port]` or is `DNSAddress` itself, and

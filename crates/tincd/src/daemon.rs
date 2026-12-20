@@ -28,6 +28,7 @@ use crate::listen::{Listener, Tarpit};
 use crate::node_id::NodeId6Table;
 use crate::outgoing::{Outgoing, OutgoingId};
 use crate::seen::SeenRequests;
+use crate::sleeper::Event;
 use crate::subnet_tree::SubnetTree;
 use crate::{icmp, mac_lease, route_mac};
 
@@ -48,6 +49,7 @@ mod punch;
 mod purge;
 mod settings;
 mod setup;
+mod sleeper;
 mod tx_control;
 mod udp_info;
 mod underlay;
@@ -158,6 +160,8 @@ pub enum TimerWhat {
     OnDemandHold,
     /// Doorbell relay: earliest `WAKE` cutoff or held-packet deadline.
     Doorbell,
+    /// `OnDemand`: whatever the sleeper's state waits for.
+    Sleeper,
 }
 
 impl TimerWhat {
@@ -166,7 +170,7 @@ impl TimerWhat {
     /// using. No wildcard arm, so a new timer has to be classified.
     pub(crate) const fn runs_asleep(self) -> bool {
         match self {
-            Self::Watchdog | Self::OnDemandHold => true,
+            Self::Watchdog | Self::OnDemandHold | Self::Sleeper => true,
             Self::Ping
             | Self::Periodic
             | Self::KeyExpire
@@ -801,6 +805,7 @@ impl Daemon {
                     TimerWhat::OnDemandIdle => self.on_ondemand_idle(),
                     TimerWhat::OnDemandHold => self.ondemand_flush(),
                     TimerWhat::Doorbell => self.doorbell_tick(),
+                    TimerWhat::Sleeper => self.sleeper_step(Event::Timer),
                 }
             }
 

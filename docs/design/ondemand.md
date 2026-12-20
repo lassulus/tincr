@@ -104,22 +104,41 @@ one answer.
 ![State machine](ondemand/6-state-machine.svg)
 
 - The sleeper asks a peer only after its `ACK` showed the relay bit.
+- A race or an unanswered `DORMANT` ends after 10 s. A dial that was
+  cut off there goes on with the peer's next address in the next race.
+- The sleeper sends `PING` after `AWAKE`: its own traffic may wake it
+  onto a doorbell that died unnoticed. A doorbell that does not answer
+  within `PingTimeout` is closed, and the sleeper dials like any node.
 - A sleeper without a doorbell retries with a backoff that restarts on
   a network change. It stops once every `ConnectTo` peer is known to
   be no relay.
+- A relay that closes the connection it is asked on counts as having
+  refused until the next retry.
 
 ![Network change](ondemand/4-network-change.svg)
 
 - The front end reports a network change over the control socket,
   with an optional network id.
+- A search that found nothing returns to the old doorbell and checks
+  it at once.
 
 ![Keepalive](ondemand/5-keepalive.svg)
 
 - `DoorbellKeepalive` fixes the interval. Unset, the interval adapts
-  as shown, with one state per network id, kept in memory.
-- The check runs on a clock that counts suspend, so an overdue check
+  as shown, with one state per network id, kept in memory. A shrink
+  without a known good interval goes to 4 min at most.
+- The `PONG` has to arrive within `PingTimeout`.
+- A check counts towards growing, and a loss towards shrinking, only
+  if the doorbell was silent for a whole interval before it.
+- Only a reset, a timeout or a missing `PONG` is a loss. A doorbell
+  closed by either end says nothing about the interval.
+- What a doorbell has shown counts for the network and the interval it
+  was asked on. A doorbell that survives a network change is asked
+  again at its first check.
+- All timers count the time the host was suspended, so an overdue check
   fires on resume. A front end that schedules its own alarm can run
-  the check over the control socket.
+  the check over the control socket. Without a doorbell this starts
+  the search that is waiting for its retry.
 - Without such reports, a node reads a network change as a dead NAT
   mapping and settles on a short interval. It stays reachable and
   pays in energy.
