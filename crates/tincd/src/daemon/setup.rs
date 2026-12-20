@@ -999,7 +999,12 @@ impl Daemon {
             mac_cap_warned: false,
             age_subnets_timer: None,
             dns,
-            dns_fwd: DnsForward::default(),
+            dns_fwd: DnsForward::new(
+                config
+                    .lookup("DNSForward")
+                    .map(|e| e.get_str().to_owned())
+                    .collect(),
+            ),
             settings,
             // Set true by `device_enable()` after this struct is
             // built (when `!device_standby`); else false until the

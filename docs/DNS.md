@@ -89,7 +89,8 @@ DNSForward = 192.0.2.53
 
 Repeat the line for more resolvers. tincd asks all of them and uses
 the fastest answer. A resolver on another port is written as
-`192.0.2.53:5353` or `[2001:db8::53]:5353`.
+`192.0.2.53:5353` or `[2001:db8::53]:5353`. `tinc reload` applies a
+changed list.
 
 - **Pick a resolver outside the VPN.** Use the one of your Wi-Fi or
   mobile network, or a public one. On Linux, check that no route sends

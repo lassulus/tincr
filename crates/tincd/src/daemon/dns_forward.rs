@@ -64,6 +64,8 @@ pub(crate) struct DnsForward {
     inflight: HashMap<u16, Pending>,
     /// When each silent upstream was last logged.
     warned: HashMap<SocketAddr, Instant>,
+    /// `DNSForward` as the configuration file last had it.
+    pub(super) configured: Vec<String>,
 }
 
 /// The question section, if it is a single uncompressed question.
@@ -82,6 +84,13 @@ fn question(msg: &[u8]) -> Option<&[u8]> {
 }
 
 impl DnsForward {
+    pub(super) fn new(configured: Vec<String>) -> Self {
+        Self {
+            configured,
+            ..Self::default()
+        }
+    }
+
     /// Drop entries past their deadline. Returns the upstreams that left
     /// one unanswered, each at most once per [`WARN_EVERY`], and the
     /// sockets to close. Runs on the next query, so a sleeping
