@@ -106,7 +106,7 @@ pub(crate) fn route_ipv4<T>(
     // `if(!subnet->owner) route_broadcast()`. Ownerless = broadcast
     // subnet (224/4, 255.255.255.255, plus
     // BroadcastSubnet config). Daemon → broadcast_packet.
-    let Some(owner) = owner else {
+    let Some(owner) = owner.node() else {
         return RouteResult::Broadcast;
     };
 
@@ -167,7 +167,7 @@ pub(crate) fn route_ipv6<T>(
 
     // `if(!subnet->owner) route_broadcast()`. Ownerless = broadcast
     // subnet (ff00::/8 plus config).
-    let Some(owner) = owner else {
+    let Some(owner) = owner.node() else {
         return RouteResult::Broadcast;
     };
 

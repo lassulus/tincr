@@ -47,8 +47,38 @@ pub(crate) fn is_multicast_subnet(subnet: &Subnet) -> bool {
     }
 }
 
+/// Who the packets of an entry go to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Owner {
+    /// Ownerless: flooded to every reachable peer.
+    Broadcast,
+    Node(String),
+}
+
+impl Owner {
+    /// The owning node, if a node owns the entry.
+    #[must_use]
+    pub(crate) fn node(&self) -> Option<&str> {
+        match self {
+            Self::Broadcast => None,
+            Self::Node(name) => Some(name),
+        }
+    }
+
+    /// Broadcast sorts before every node, as C tinc's ownerless entries
+    /// do. Not derived: the variant order must not decide routing.
+    fn cmp_tiebreak(&self, other: &Self) -> Ordering {
+        match (self, other) {
+            (Self::Broadcast, Self::Broadcast) => Ordering::Equal,
+            (Self::Broadcast, Self::Node(_)) => Ordering::Less,
+            (Self::Node(_), Self::Broadcast) => Ordering::Greater,
+            (Self::Node(a), Self::Node(b)) => a.cmp(b),
+        }
+    }
+}
+
 // One key type per family. The key stores the full `Subnet` (a `Copy` enum)
-// plus owner name and lookup returns `(&Subnet, &str)` borrowed from it,
+// plus its owner and lookup returns `(&Subnet, &Owner)` borrowed from it,
 // avoiding a duplicate in the value; the owner `String` is the only
 // allocation.
 
@@ -57,14 +87,14 @@ pub(crate) fn is_multicast_subnet(subnet: &Subnet) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Ipv4Key {
     subnet: Subnet,
-    owner: Option<String>,
+    owner: Owner,
 }
 
 /// `subnet_compare_ipv6` sort key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Ipv6Key {
     subnet: Subnet,
-    owner: Option<String>,
+    owner: Owner,
 }
 
 /// `subnet_compare_mac` sort key.
@@ -74,12 +104,12 @@ struct Ipv6Key {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct MacKey {
     subnet: Subnet,
-    owner: Option<String>,
+    owner: Owner,
 }
 
 // Ord impls define the routing order (see module doc). Ownerless
-// (broadcast) entries sort before owned ones at the owner tiebreak
-// (`None < Some(_)`), which matches C tinc's ordering.
+// (broadcast) entries sort before owned ones at the owner tiebreak,
+// which matches C tinc's ordering.
 
 impl Ord for Ipv4Key {
     /// Four-level tiebreak:
@@ -111,7 +141,7 @@ impl Ord for Ipv4Key {
             .reverse() // longest prefix first
             .then_with(|| a.cmp(&b))
             .then_with(|| wa.cmp(&wb))
-            .then_with(|| self.owner.cmp(&other.owner))
+            .then_with(|| self.owner.cmp_tiebreak(&other.owner))
     }
 }
 impl PartialOrd for Ipv4Key {
@@ -144,7 +174,7 @@ impl Ord for Ipv6Key {
             .reverse()
             .then_with(|| a.cmp(&b))
             .then_with(|| wa.cmp(&wb))
-            .then_with(|| self.owner.cmp(&other.owner))
+            .then_with(|| self.owner.cmp_tiebreak(&other.owner))
     }
 }
 impl PartialOrd for Ipv6Key {
@@ -176,7 +206,7 @@ impl Ord for MacKey {
 
         a.cmp(&b)
             .then_with(|| wa.cmp(&wb))
-            .then_with(|| self.owner.cmp(&other.owner))
+            .then_with(|| self.owner.cmp_tiebreak(&other.owner))
     }
 }
 impl PartialOrd for MacKey {
@@ -232,7 +262,7 @@ impl SubnetTree {
     ///
     /// Idempotent — re-adding the same `(subnet, owner)` is a no-op.
     pub(crate) fn add(&mut self, subnet: Subnet, owner: String) {
-        let owner = Some(owner);
+        let owner = Owner::Node(owner);
         match subnet {
             Subnet::V4 { .. } => {
                 self.ipv4.insert(Ipv4Key { subnet, owner });
@@ -256,19 +286,19 @@ impl SubnetTree {
             Subnet::V4 { .. } => {
                 self.ipv4.insert(Ipv4Key {
                     subnet,
-                    owner: None,
+                    owner: Owner::Broadcast,
                 });
             }
             Subnet::V6 { .. } => {
                 self.ipv6.insert(Ipv6Key {
                     subnet,
-                    owner: None,
+                    owner: Owner::Broadcast,
                 });
             }
             Subnet::Mac { .. } => {
                 self.mac.insert(MacKey {
                     subnet,
-                    owner: None,
+                    owner: Owner::Broadcast,
                 });
             }
         }
@@ -283,7 +313,7 @@ impl SubnetTree {
         // a tuple — implementing `Borrow` for a `(Subnet, &str)`
         // newtype is more ceremony than the alloc costs. DEL is
         // rare (only on node death / reconfig).
-        let owner = Some(owner.to_owned());
+        let owner = Owner::Node(owner.to_owned());
         match *subnet {
             Subnet::V4 { .. } => self.ipv4.remove(&Ipv4Key {
                 subnet: *subnet,
@@ -306,7 +336,7 @@ impl SubnetTree {
     /// Allocates the key `String`; `ADD_SUBNET` is rare.
     #[must_use]
     pub(crate) fn contains(&self, subnet: &Subnet, owner: &str) -> bool {
-        let owner = Some(owner.to_owned());
+        let owner = Owner::Node(owner.to_owned());
         match *subnet {
             Subnet::V4 { .. } => self.ipv4.contains(&Ipv4Key {
                 subnet: *subnet,
@@ -332,7 +362,7 @@ impl SubnetTree {
         &self,
         addr: Ipv4Addr,
         mut is_reachable: impl FnMut(&str) -> bool,
-    ) -> Option<(&Subnet, Option<&str>)> {
+    ) -> Option<(&Subnet, &Owner)> {
         // Build a /32 query subnet so we can reuse `Subnet::matches`
         // (which is `maskcmp` under the hood). Weight doesn't matter
         // for `matches(_, true)`.
@@ -341,13 +371,13 @@ impl SubnetTree {
             prefix: 32,
             weight: 0,
         };
-        let mut last_hit: Option<(&Subnet, Option<&str>)> = None;
+        let mut last_hit = None;
         for k in &self.ipv4 {
             if k.subnet.matches(&q, true) {
-                last_hit = Some((&k.subnet, k.owner.as_deref()));
+                last_hit = Some((&k.subnet, &k.owner));
                 // Ownerless (broadcast) is always "reachable" — it goes
                 // to all reachable peers via route_broadcast.
-                if k.owner.as_deref().is_none_or(&mut is_reachable) {
+                if k.owner.node().is_none_or(&mut is_reachable) {
                     break;
                 }
             }
@@ -360,18 +390,18 @@ impl SubnetTree {
         &self,
         addr: &Ipv6Addr,
         mut is_reachable: impl FnMut(&str) -> bool,
-    ) -> Option<(&Subnet, Option<&str>)> {
+    ) -> Option<(&Subnet, &Owner)> {
         let q = Subnet::V6 {
             addr: *addr,
             prefix: 128,
             weight: 0,
         };
-        let mut last_hit: Option<(&Subnet, Option<&str>)> = None;
+        let mut last_hit = None;
         for k in &self.ipv6 {
             if k.subnet.matches(&q, true) {
-                last_hit = Some((&k.subnet, k.owner.as_deref()));
+                last_hit = Some((&k.subnet, &k.owner));
                 // Ownerless is always "reachable".
-                if k.owner.as_deref().is_none_or(&mut is_reachable) {
+                if k.owner.node().is_none_or(&mut is_reachable) {
                     break;
                 }
             }
@@ -399,10 +429,10 @@ impl SubnetTree {
     pub(crate) fn iter(&self) -> impl Iterator<Item = (&Subnet, &str)> {
         self.mac
             .iter()
-            .map(|k| (&k.subnet, k.owner.as_deref()))
-            .chain(self.ipv4.iter().map(|k| (&k.subnet, k.owner.as_deref())))
-            .chain(self.ipv6.iter().map(|k| (&k.subnet, k.owner.as_deref())))
-            .filter_map(|(s, o)| o.map(|o| (s, o)))
+            .map(|k| (&k.subnet, &k.owner))
+            .chain(self.ipv4.iter().map(|k| (&k.subnet, &k.owner)))
+            .chain(self.ipv6.iter().map(|k| (&k.subnet, &k.owner)))
+            .filter_map(|(s, o)| o.node().map(|o| (s, o)))
     }
 
     /// All subnets owned by `name`, collected. Wrapper over `iter()` +

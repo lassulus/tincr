@@ -104,7 +104,7 @@ impl Daemon {
             IpAddr::V4(a) => self.subnets.lookup_ipv4(a, reachable)?,
             IpAddr::V6(a) => self.subnets.lookup_ipv6(&a, reachable)?,
         };
-        Some((*subnet, owner?.to_owned()))
+        Some((*subnet, owner.node()?.to_owned()))
     }
 
     /// Emit `18 14 LEN\n` plus the full eth frame to each pcap subscriber

@@ -23,11 +23,11 @@ fn all_up(_: &str) -> bool {
 fn ipv4_ord_prefixlen_desc() {
     let long = Ipv4Key {
         subnet: sn("10.0.0.0/24"),
-        owner: Some("n".into()),
+        owner: Owner::Node("n".into()),
     };
     let short = Ipv4Key {
         subnet: sn("10.0.0.0/16"),
-        owner: Some("n".into()),
+        owner: Owner::Node("n".into()),
     };
     // /24 < /16 in our Ord (descending prefix → longer is "less").
     assert!(long < short);
@@ -41,11 +41,11 @@ fn ipv4_ord_prefixlen_desc() {
 fn ipv4_ord_addr_tiebreak() {
     let lo = Ipv4Key {
         subnet: sn("10.0.0.0/24"),
-        owner: Some("n".into()),
+        owner: Owner::Node("n".into()),
     };
     let hi = Ipv4Key {
         subnet: sn("10.0.1.0/24"),
-        owner: Some("n".into()),
+        owner: Owner::Node("n".into()),
     };
     assert!(lo < hi);
 }
@@ -56,11 +56,11 @@ fn ipv4_ord_addr_tiebreak() {
 fn ipv4_ord_weight_tiebreak() {
     let pref = Ipv4Key {
         subnet: sn("10.0.0.0/24#5"),
-        owner: Some("n".into()),
+        owner: Owner::Node("n".into()),
     };
     let backup = Ipv4Key {
         subnet: sn("10.0.0.0/24#20"),
-        owner: Some("n".into()),
+        owner: Owner::Node("n".into()),
     };
     assert!(pref < backup);
 }
@@ -72,11 +72,11 @@ fn ipv4_ord_weight_tiebreak() {
 fn ipv4_ord_weight_negative() {
     let neg = Ipv4Key {
         subnet: sn("10.0.0.0/24#-100"),
-        owner: Some("n".into()),
+        owner: Owner::Node("n".into()),
     };
     let pos = Ipv4Key {
         subnet: sn("10.0.0.0/24#100"),
-        owner: Some("n".into()),
+        owner: Owner::Node("n".into()),
     };
     assert!(neg < pos);
 }
@@ -99,7 +99,7 @@ fn ipv4_ord_weight_at_i32_extremes() {
             prefix: 24,
             weight: w,
         },
-        owner: None,
+        owner: Owner::Broadcast,
     };
     let max = key(i32::MAX);
     let min = key(i32::MIN);
@@ -132,11 +132,11 @@ fn ipv4_ord_weight_at_i32_extremes() {
 fn ipv4_ord_owner_tiebreak() {
     let alice = Ipv4Key {
         subnet: sn("10.0.0.0/24"),
-        owner: Some("alice".into()),
+        owner: Owner::Node("alice".into()),
     };
     let bob = Ipv4Key {
         subnet: sn("10.0.0.0/24"),
-        owner: Some("bob".into()),
+        owner: Owner::Node("bob".into()),
     };
     assert!(alice < bob);
 }
@@ -147,11 +147,11 @@ fn ipv4_ord_owner_tiebreak() {
 fn ipv6_ord_prefixlen_desc() {
     let long = Ipv6Key {
         subnet: sn("2001:db8::/64"),
-        owner: Some("n".into()),
+        owner: Owner::Node("n".into()),
     };
     let short = Ipv6Key {
         subnet: sn("2001:db8::/32"),
-        owner: Some("n".into()),
+        owner: Owner::Node("n".into()),
     };
     assert!(long < short);
 }
@@ -163,22 +163,22 @@ fn mac_no_prefix() {
     // Addr is the first key.
     let lo = MacKey {
         subnet: sn("00:00:00:00:00:01"),
-        owner: Some("n".into()),
+        owner: Owner::Node("n".into()),
     };
     let hi = MacKey {
         subnet: sn("00:00:00:00:00:02"),
-        owner: Some("n".into()),
+        owner: Owner::Node("n".into()),
     };
     assert!(lo < hi);
 
     // Same addr → weight breaks the tie.
     let pref = MacKey {
         subnet: sn("aa:bb:cc:dd:ee:ff#5"),
-        owner: Some("n".into()),
+        owner: Owner::Node("n".into()),
     };
     let backup = MacKey {
         subnet: sn("aa:bb:cc:dd:ee:ff#20"),
-        owner: Some("n".into()),
+        owner: Owner::Node("n".into()),
     };
     assert!(pref < backup);
 }
@@ -196,12 +196,12 @@ fn lookup_longest_wins() {
     t.add(sn("10.1.0.0/16"), "narrow".into());
 
     let (s, owner) = t.lookup_ipv4(Ipv4Addr::new(10, 1, 2, 3), all_up).unwrap();
-    assert_eq!(owner, Some("narrow"));
+    assert_eq!(owner.node(), Some("narrow"));
     assert_eq!(*s, sn("10.1.0.0/16"));
 
     // 10.2.x.x is not in the /16, falls through to /8.
     let (s, owner) = t.lookup_ipv4(Ipv4Addr::new(10, 2, 0, 0), all_up).unwrap();
-    assert_eq!(owner, Some("broad"));
+    assert_eq!(owner.node(), Some("broad"));
     assert_eq!(*s, sn("10.0.0.0/8"));
 }
 
@@ -225,7 +225,7 @@ fn lookup_weight_prefers_lower() {
     t.add(sn("10.0.0.0/24#5"), "primary".into());
 
     let (_, owner) = t.lookup_ipv4(Ipv4Addr::new(10, 0, 0, 1), all_up).unwrap();
-    assert_eq!(owner, Some("primary"));
+    assert_eq!(owner.node(), Some("primary"));
 }
 
 /// `if(p->owner->status.reachable) break`. alice owns the /24
@@ -241,7 +241,7 @@ fn lookup_skips_unreachable() {
     let (s, owner) = t
         .lookup_ipv4(Ipv4Addr::new(10, 0, 0, 1), |o| o == "bob")
         .unwrap();
-    assert_eq!(owner, Some("bob"));
+    assert_eq!(owner.node(), Some("bob"));
     assert_eq!(*s, sn("10.0.0.0/16"));
 }
 
@@ -260,7 +260,7 @@ fn lookup_returns_unreachable_fallback() {
     let (s, owner) = t
         .lookup_ipv4(Ipv4Addr::new(10, 0, 0, 1), |_| false)
         .unwrap();
-    assert_eq!(owner, Some("bob"));
+    assert_eq!(owner.node(), Some("bob"));
     assert_eq!(*s, sn("10.0.0.0/16"));
 }
 
@@ -283,7 +283,7 @@ fn lookup_broadcast_short_circuits_reachable() {
             panic!("is_reachable called for ownerless subnet")
         })
         .unwrap();
-    assert_eq!(owner, None);
+    assert_eq!(owner.node(), None);
 }
 
 /// `iter()` skips ownerless. `send_everything` walks per-node
@@ -328,7 +328,7 @@ fn peer_cannot_hijack_multicast_via_more_specific() {
     t.add_broadcast(sn("ff00::/8"));
     t.add(sn("ff02::/16"), "evil".into());
     let q: Ipv6Addr = "ff02::fb".parse().unwrap();
-    assert_eq!(t.lookup_ipv6(&q, all_up).unwrap().1, Some("evil"));
+    assert_eq!(t.lookup_ipv6(&q, all_up).unwrap().1.node(), Some("evil"));
 }
 
 /// V6 longest-prefix. Same logic, 16 bytes.
@@ -340,11 +340,11 @@ fn lookup_ipv6_longest_wins() {
 
     let q: Ipv6Addr = "2001:db8:1::1".parse().unwrap();
     let (_, owner) = t.lookup_ipv6(&q, all_up).unwrap();
-    assert_eq!(owner, Some("narrow"));
+    assert_eq!(owner.node(), Some("narrow"));
 
     let q: Ipv6Addr = "2001:db8:2::1".parse().unwrap();
     let (_, owner) = t.lookup_ipv6(&q, all_up).unwrap();
-    assert_eq!(owner, Some("broad"));
+    assert_eq!(owner.node(), Some("broad"));
 }
 
 // add / del.
@@ -427,7 +427,7 @@ fn families_isolated() {
 
     // V4 lookup doesn't see v6/mac entries.
     let (_, o) = t.lookup_ipv4(Ipv4Addr::new(10, 0, 0, 1), all_up).unwrap();
-    assert_eq!(o, Some("v4"));
+    assert_eq!(o.node(), Some("v4"));
 
     // Del v4 doesn't touch the others.
     assert!(t.del(&sn("10.0.0.0/24"), "v4"));

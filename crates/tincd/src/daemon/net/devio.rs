@@ -130,7 +130,7 @@ fn directed(
             a < 224
                 && Some(dst) != dns4
                 && !subnets.lookup_ipv4(dst, |_| true).is_some_and(|(s, owner)| {
-                    owner.is_none()
+                    owner.node().is_none()
                         || matches!(*s, Subnet::V4 { addr, prefix, .. }
                             if prefix <= 30 && dst.to_bits() == addr.to_bits() | (u32::MAX >> prefix))
                 })
@@ -145,7 +145,7 @@ fn directed(
                 && Some(dst) != dns6
                 && subnets
                     .lookup_ipv6(&dst, |_| true)
-                    .is_none_or(|(_, owner)| owner.is_some())
+                    .is_none_or(|(_, owner)| owner.node().is_some())
         }
         _ => false,
     }

@@ -115,15 +115,15 @@ impl RxDstMemo {
             return v;
         }
         let addr = Ipv4Addr::from(dst);
-        // `Some((_, Some(owner)))` ⇒ subnet found, owned (not
-        // broadcast). Broadcast (`owner=None`) is slow-path
+        // A node owner ⇒ subnet found, owned (not
+        // broadcast). Broadcast is slow-path
         // (broadcast_packet has side effects). Unreachable owner
         // would still match `owner == myself_name` if we own a
         // subnet — and we're always reachable to ourselves.
         let mine = snap
             .subnets
             .lookup_ipv4(addr, |_| true)
-            .and_then(|(_, o)| o)
+            .and_then(|(_, o)| o.node())
             .is_some_and(|o| o == &*snap.myself_name);
         self.v4 = Some((dst, mine));
         mine
@@ -140,7 +140,7 @@ impl RxDstMemo {
         let mine = snap
             .subnets
             .lookup_ipv6(&addr, |_| true)
-            .and_then(|(_, o)| o)
+            .and_then(|(_, o)| o.node())
             .is_some_and(|o| o == &*snap.myself_name);
         self.v6 = Some((dst, mine));
         mine
