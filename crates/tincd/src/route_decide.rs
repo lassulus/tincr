@@ -7,7 +7,7 @@
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 use crate::packet::{ETH_P_ARP, ETH_P_IP, ETH_P_IPV6};
-use crate::subnet_tree::SubnetTree;
+use crate::subnet_tree::{Owner, SubnetTree};
 use crate::wire::{array, array_mut, be16, u8_at};
 
 // Wire constants.
@@ -75,6 +75,11 @@ pub(crate) enum RouteResult<T> {
 
     /// `checklength` failed.
     TooShort { need: usize, have: usize },
+
+    /// The destination sleeps and we hold its doorbell. A name, not a
+    /// `T`: `resolve` only knows reachable nodes. Daemon holds the
+    /// packet and rings.
+    Held { sleeper: Box<str> },
 }
 
 // route_ipv4
@@ -106,8 +111,14 @@ pub(crate) fn route_ipv4<T>(
     // `if(!subnet->owner) route_broadcast()`. Ownerless = broadcast
     // subnet (224/4, 255.255.255.255, plus
     // BroadcastSubnet config). Daemon → broadcast_packet.
-    let Some(owner) = owner else {
-        return RouteResult::Broadcast;
+    let owner = match owner {
+        Owner::Broadcast => return RouteResult::Broadcast,
+        Owner::HeldFor(sleeper) => {
+            return RouteResult::Held {
+                sleeper: sleeper.as_str().into(),
+            };
+        }
+        Owner::Node(name) => name,
     };
 
     // owner==source loop check: daemon-side.
@@ -167,8 +178,14 @@ pub(crate) fn route_ipv6<T>(
 
     // `if(!subnet->owner) route_broadcast()`. Ownerless = broadcast
     // subnet (ff00::/8 plus config).
-    let Some(owner) = owner else {
-        return RouteResult::Broadcast;
+    let owner = match owner {
+        Owner::Broadcast => return RouteResult::Broadcast,
+        Owner::HeldFor(sleeper) => {
+            return RouteResult::Held {
+                sleeper: sleeper.as_str().into(),
+            };
+        }
+        Owner::Node(name) => name,
     };
 
     // owner==source: daemon-side.
@@ -361,6 +378,28 @@ mod tests {
         let r = route_ipv4(&p, &t, always);
 
         assert_eq!(r, RouteResult::Forward { to: "bob".into() });
+    }
+
+    /// The sleeper is unreachable, its stand-in is next in the tree.
+    /// Once the sleeper is reachable its own entry wins again.
+    #[test]
+    fn route_ipv4_held_for_sleeper() {
+        let mut t = SubnetTree::new();
+        t.add(sn("10.0.0.5/32"), "bob".into());
+        t.hold(sn("10.0.0.5/32"), "bob");
+
+        let p = ipv4_packet(Ipv4Addr::new(10, 0, 0, 5));
+        let r = route_ipv4::<String>(&p, &t, |_| None);
+        assert_eq!(
+            r,
+            RouteResult::Held {
+                sleeper: "bob".into()
+            }
+        );
+        assert_eq!(
+            route_ipv4(&p, &t, always),
+            RouteResult::Forward { to: "bob".into() }
+        );
     }
 
     /// owner==myself → still Forward.

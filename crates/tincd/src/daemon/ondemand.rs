@@ -313,7 +313,12 @@ impl Daemon {
     /// direct meta connection (the `PACKET 17` path in
     /// `send_sptps_packet`); an unroutable one waits only while the
     /// first connection after waking comes up.
-    fn must_wait(&self, result: &RouteResult<NodeId>, len: usize, unroutable_ok: bool) -> bool {
+    pub(super) fn must_wait(
+        &self,
+        result: &RouteResult<NodeId>,
+        len: usize,
+        unroutable_ok: bool,
+    ) -> bool {
         match *result {
             RouteResult::Forward { to } if to != self.myself => {
                 let tunnel = self.dp.tunnels.get(&to);
@@ -329,7 +334,7 @@ impl Daemon {
     }
 
     /// Kick the key exchange a waiting packet needs.
-    fn kick_tunnel(&mut self, result: &RouteResult<NodeId>) -> bool {
+    pub(super) fn kick_tunnel(&mut self, result: &RouteResult<NodeId>) -> bool {
         match *result {
             RouteResult::Forward { to } => self.try_tx(to, true),
             _ => false,

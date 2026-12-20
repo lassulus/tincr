@@ -59,15 +59,14 @@ impl Daemon {
         // Silently ignore ARPs for our own subnets — the kernel
         // already knows; replying would create a wrong arp-cache
         // entry pointing at the TUN.
-        if owner == Some(&self.name) {
+        if owner.node() == Some(&self.name) {
             return false;
         }
         let Some(reply) = neighbor::build_arp_reply(data) else {
             return false;
         };
         log::debug!(target: "tincd::net",
-                    "route: ARP reply for {target} (owner {})",
-                    owner.unwrap_or("(broadcast)"));
+                    "route: ARP reply for {target} (owner {owner})");
         if let Err(e) = self.device.reply(&reply) {
             log::debug!(target: "tincd::net",
                         "Error writing ARP reply to device: {e}");
@@ -105,7 +104,7 @@ impl Daemon {
                         "route: NDP solicit for unknown {target}");
             return;
         };
-        if owner == Some(&self.name) {
+        if owner.node() == Some(&self.name) {
             return;
         }
         let Some(reply) = neighbor::build_ndp_advert(data) else {
@@ -121,8 +120,7 @@ impl Daemon {
             return;
         }
         log::debug!(target: "tincd::net",
-                    "route: NDP advert for {target} (owner {})",
-                    owner.unwrap_or("(broadcast)"));
+                    "route: NDP advert for {target} (owner {owner})");
         if let Err(e) = self.device.reply(&reply) {
             log::debug!(target: "tincd::net",
                         "Error writing NDP advert to device: {e}");

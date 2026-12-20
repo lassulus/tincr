@@ -23,11 +23,11 @@ fn all_up(_: &str) -> bool {
 fn ipv4_ord_prefixlen_desc() {
     let long = Ipv4Key {
         subnet: sn("10.0.0.0/24"),
-        owner: Some("n".into()),
+        owner: Owner::Node("n".into()),
     };
     let short = Ipv4Key {
         subnet: sn("10.0.0.0/16"),
-        owner: Some("n".into()),
+        owner: Owner::Node("n".into()),
     };
     // /24 < /16 in our Ord (descending prefix → longer is "less").
     assert!(long < short);
@@ -41,11 +41,11 @@ fn ipv4_ord_prefixlen_desc() {
 fn ipv4_ord_addr_tiebreak() {
     let lo = Ipv4Key {
         subnet: sn("10.0.0.0/24"),
-        owner: Some("n".into()),
+        owner: Owner::Node("n".into()),
     };
     let hi = Ipv4Key {
         subnet: sn("10.0.1.0/24"),
-        owner: Some("n".into()),
+        owner: Owner::Node("n".into()),
     };
     assert!(lo < hi);
 }
@@ -56,11 +56,11 @@ fn ipv4_ord_addr_tiebreak() {
 fn ipv4_ord_weight_tiebreak() {
     let pref = Ipv4Key {
         subnet: sn("10.0.0.0/24#5"),
-        owner: Some("n".into()),
+        owner: Owner::Node("n".into()),
     };
     let backup = Ipv4Key {
         subnet: sn("10.0.0.0/24#20"),
-        owner: Some("n".into()),
+        owner: Owner::Node("n".into()),
     };
     assert!(pref < backup);
 }
@@ -72,11 +72,11 @@ fn ipv4_ord_weight_tiebreak() {
 fn ipv4_ord_weight_negative() {
     let neg = Ipv4Key {
         subnet: sn("10.0.0.0/24#-100"),
-        owner: Some("n".into()),
+        owner: Owner::Node("n".into()),
     };
     let pos = Ipv4Key {
         subnet: sn("10.0.0.0/24#100"),
-        owner: Some("n".into()),
+        owner: Owner::Node("n".into()),
     };
     assert!(neg < pos);
 }
@@ -99,7 +99,7 @@ fn ipv4_ord_weight_at_i32_extremes() {
             prefix: 24,
             weight: w,
         },
-        owner: None,
+        owner: Owner::Broadcast,
     };
     let max = key(i32::MAX);
     let min = key(i32::MIN);
@@ -132,11 +132,11 @@ fn ipv4_ord_weight_at_i32_extremes() {
 fn ipv4_ord_owner_tiebreak() {
     let alice = Ipv4Key {
         subnet: sn("10.0.0.0/24"),
-        owner: Some("alice".into()),
+        owner: Owner::Node("alice".into()),
     };
     let bob = Ipv4Key {
         subnet: sn("10.0.0.0/24"),
-        owner: Some("bob".into()),
+        owner: Owner::Node("bob".into()),
     };
     assert!(alice < bob);
 }
@@ -147,11 +147,11 @@ fn ipv4_ord_owner_tiebreak() {
 fn ipv6_ord_prefixlen_desc() {
     let long = Ipv6Key {
         subnet: sn("2001:db8::/64"),
-        owner: Some("n".into()),
+        owner: Owner::Node("n".into()),
     };
     let short = Ipv6Key {
         subnet: sn("2001:db8::/32"),
-        owner: Some("n".into()),
+        owner: Owner::Node("n".into()),
     };
     assert!(long < short);
 }
@@ -163,22 +163,22 @@ fn mac_no_prefix() {
     // Addr is the first key.
     let lo = MacKey {
         subnet: sn("00:00:00:00:00:01"),
-        owner: Some("n".into()),
+        owner: Owner::Node("n".into()),
     };
     let hi = MacKey {
         subnet: sn("00:00:00:00:00:02"),
-        owner: Some("n".into()),
+        owner: Owner::Node("n".into()),
     };
     assert!(lo < hi);
 
     // Same addr → weight breaks the tie.
     let pref = MacKey {
         subnet: sn("aa:bb:cc:dd:ee:ff#5"),
-        owner: Some("n".into()),
+        owner: Owner::Node("n".into()),
     };
     let backup = MacKey {
         subnet: sn("aa:bb:cc:dd:ee:ff#20"),
-        owner: Some("n".into()),
+        owner: Owner::Node("n".into()),
     };
     assert!(pref < backup);
 }
@@ -196,12 +196,12 @@ fn lookup_longest_wins() {
     t.add(sn("10.1.0.0/16"), "narrow".into());
 
     let (s, owner) = t.lookup_ipv4(Ipv4Addr::new(10, 1, 2, 3), all_up).unwrap();
-    assert_eq!(owner, Some("narrow"));
+    assert_eq!(owner.node(), Some("narrow"));
     assert_eq!(*s, sn("10.1.0.0/16"));
 
     // 10.2.x.x is not in the /16, falls through to /8.
     let (s, owner) = t.lookup_ipv4(Ipv4Addr::new(10, 2, 0, 0), all_up).unwrap();
-    assert_eq!(owner, Some("broad"));
+    assert_eq!(owner.node(), Some("broad"));
     assert_eq!(*s, sn("10.0.0.0/8"));
 }
 
@@ -225,7 +225,7 @@ fn lookup_weight_prefers_lower() {
     t.add(sn("10.0.0.0/24#5"), "primary".into());
 
     let (_, owner) = t.lookup_ipv4(Ipv4Addr::new(10, 0, 0, 1), all_up).unwrap();
-    assert_eq!(owner, Some("primary"));
+    assert_eq!(owner.node(), Some("primary"));
 }
 
 /// `if(p->owner->status.reachable) break`. alice owns the /24
@@ -241,7 +241,7 @@ fn lookup_skips_unreachable() {
     let (s, owner) = t
         .lookup_ipv4(Ipv4Addr::new(10, 0, 0, 1), |o| o == "bob")
         .unwrap();
-    assert_eq!(owner, Some("bob"));
+    assert_eq!(owner.node(), Some("bob"));
     assert_eq!(*s, sn("10.0.0.0/16"));
 }
 
@@ -260,7 +260,7 @@ fn lookup_returns_unreachable_fallback() {
     let (s, owner) = t
         .lookup_ipv4(Ipv4Addr::new(10, 0, 0, 1), |_| false)
         .unwrap();
-    assert_eq!(owner, Some("bob"));
+    assert_eq!(owner.node(), Some("bob"));
     assert_eq!(*s, sn("10.0.0.0/16"));
 }
 
@@ -283,7 +283,7 @@ fn lookup_broadcast_short_circuits_reachable() {
             panic!("is_reachable called for ownerless subnet")
         })
         .unwrap();
-    assert_eq!(owner, None);
+    assert_eq!(owner.node(), None);
 }
 
 /// `iter()` skips ownerless. `send_everything` walks per-node
@@ -328,7 +328,7 @@ fn peer_cannot_hijack_multicast_via_more_specific() {
     t.add_broadcast(sn("ff00::/8"));
     t.add(sn("ff02::/16"), "evil".into());
     let q: Ipv6Addr = "ff02::fb".parse().unwrap();
-    assert_eq!(t.lookup_ipv6(&q, all_up).unwrap().1, Some("evil"));
+    assert_eq!(t.lookup_ipv6(&q, all_up).unwrap().1.node(), Some("evil"));
 }
 
 /// V6 longest-prefix. Same logic, 16 bytes.
@@ -340,11 +340,11 @@ fn lookup_ipv6_longest_wins() {
 
     let q: Ipv6Addr = "2001:db8:1::1".parse().unwrap();
     let (_, owner) = t.lookup_ipv6(&q, all_up).unwrap();
-    assert_eq!(owner, Some("narrow"));
+    assert_eq!(owner.node(), Some("narrow"));
 
     let q: Ipv6Addr = "2001:db8:2::1".parse().unwrap();
     let (_, owner) = t.lookup_ipv6(&q, all_up).unwrap();
-    assert_eq!(owner, Some("broad"));
+    assert_eq!(owner.node(), Some("broad"));
 }
 
 // add / del.
@@ -427,7 +427,7 @@ fn families_isolated() {
 
     // V4 lookup doesn't see v6/mac entries.
     let (_, o) = t.lookup_ipv4(Ipv4Addr::new(10, 0, 0, 1), all_up).unwrap();
-    assert_eq!(o, Some("v4"));
+    assert_eq!(o.node(), Some("v4"));
 
     // Del v4 doesn't touch the others.
     assert!(t.del(&sn("10.0.0.0/24"), "v4"));
@@ -445,4 +445,166 @@ fn covers_tunnel_addrs_not_default_routes() {
     assert!(t.covers("42:0:3c46::1".parse().unwrap()));
     assert!(!t.covers("192.0.2.1".parse().unwrap()));
     assert!(!t.covers("2001:db8::1".parse().unwrap()));
+}
+
+// ─── HeldFor: the relay's stand-in for a sleeper
+
+fn held(subnet: &str, sleeper: &str) -> Ipv4Key {
+    Ipv4Key {
+        subnet: sn(subnet),
+        owner: Owner::HeldFor(sleeper.into()),
+    }
+}
+
+fn node(subnet: &str, name: &str) -> Ipv4Key {
+    Ipv4Key {
+        subnet: sn(subnet),
+        owner: Owner::Node(name.into()),
+    }
+}
+
+/// A `HeldFor` entry keeps the sleeper's weight but sorts 1000 worse, so
+/// the sleeper's own entry wins as soon as it is reachable again.
+#[test]
+fn held_ranks_a_thousand_worse() {
+    assert!(node("10.0.0.1/32#10", "zed") < held("10.0.0.1/32#10", "alice"));
+    assert!(node("10.0.0.1/32#1009", "zed") < held("10.0.0.1/32#10", "alice"));
+    assert!(held("10.0.0.1/32#10", "alice") < node("10.0.0.1/32#1011", "aaa"));
+}
+
+/// Two relays hold the same sleeper and each sees the other's stand-in
+/// as a node entry of the same rank. Ours must win on both, or they
+/// forward to each other and neither rings.
+#[test]
+fn own_held_wins_at_equal_rank() {
+    assert!(held("10.0.0.1/32#10", "zed") < node("10.0.0.1/32#1010", "aaa"));
+    let mut t = SubnetTree::new();
+    t.add(sn("10.0.0.1/32#1010"), "aaa".into());
+    t.hold(sn("10.0.0.1/32#10"), "zed");
+    let (_, owner) = t.lookup_ipv4(Ipv4Addr::new(10, 0, 0, 1), all_up).unwrap();
+    assert_eq!(*owner, Owner::HeldFor("zed".into()));
+}
+
+/// Broadcast keeps sorting first at equal rank, as `None` did.
+#[test]
+fn broadcast_sorts_before_held_and_node() {
+    let broadcast = Ipv4Key {
+        subnet: sn("10.0.0.1/32#1010"),
+        owner: Owner::Broadcast,
+    };
+    assert!(broadcast < held("10.0.0.1/32#10", "a"));
+    assert!(broadcast < node("10.0.0.1/32#1010", "a"));
+}
+
+/// Two sleepers with one subnet are two entries in name order.
+#[test]
+fn two_sleepers_one_subnet_in_name_order() {
+    assert!(held("10.0.0.1/32#10", "alice") < held("10.0.0.1/32#10", "bob"));
+    let mut t = SubnetTree::new();
+    t.hold(sn("10.0.0.1/32"), "bob");
+    t.hold(sn("10.0.0.1/32"), "alice");
+    let (_, owner) = t.lookup_ipv4(Ipv4Addr::new(10, 0, 0, 1), all_up).unwrap();
+    assert_eq!(*owner, Owner::HeldFor("alice".into()));
+}
+
+/// The scan passes the unreachable sleeper and stops at its stand-in
+/// without asking whether anyone is reachable.
+#[test]
+fn held_counts_as_reachable() {
+    let mut t = SubnetTree::new();
+    t.add(sn("10.0.0.1/32"), "alice".into());
+    t.hold(sn("10.0.0.1/32"), "alice");
+    let (_, owner) = t
+        .lookup_ipv4(Ipv4Addr::new(10, 0, 0, 1), |_| false)
+        .unwrap();
+    assert_eq!(*owner, Owner::HeldFor("alice".into()));
+    let (_, owner) = t.lookup_ipv4(Ipv4Addr::new(10, 0, 0, 1), all_up).unwrap();
+    assert_eq!(owner.node(), Some("alice"));
+}
+
+/// The wire form is announced with the first holder and withdrawn with
+/// the last, whatever the order.
+#[test]
+fn hold_announces_once_and_release_withdraws_last() {
+    let mut t = SubnetTree::new();
+    let wire = sn("10.0.0.1/32#1010");
+    assert_eq!(t.hold(sn("10.0.0.1/32"), "alice"), Some(wire));
+    assert_eq!(t.hold(sn("10.0.0.1/32"), "alice"), None);
+    assert_eq!(t.hold(sn("10.0.0.1/32"), "bob"), None);
+    assert_eq!(t.release(&sn("10.0.0.1/32"), "alice"), None);
+    assert_eq!(t.release(&sn("10.0.0.1/32"), "alice"), None);
+    assert_eq!(t.release(&sn("10.0.0.1/32"), "bob"), Some(wire));
+    assert!(t.is_empty());
+}
+
+/// Same prefix at two weights is two wire subnets.
+#[test]
+fn hold_is_per_prefix_and_weight() {
+    let mut t = SubnetTree::new();
+    assert!(t.hold(sn("10.0.0.1/32#10"), "alice").is_some());
+    assert_eq!(
+        t.hold(sn("10.0.0.1/32#5"), "bob"),
+        Some(sn("10.0.0.1/32#1005"))
+    );
+}
+
+#[test]
+fn no_stand_in_for_mac_or_saturating_weight() {
+    assert_eq!(
+        stand_in(&sn("10.0.0.1/32#10")),
+        Some(sn("10.0.0.1/32#1010"))
+    );
+    assert_eq!(stand_in(&sn("fd00::1/128#3")), Some(sn("fd00::1/128#1003")));
+    let top = format!("10.0.0.1/32#{}", i32::MAX - 999);
+    assert_eq!(stand_in(&sn(&top)), None);
+    assert_eq!(stand_in(&sn("00:11:22:33:44:55")), None);
+    let mut t = SubnetTree::new();
+    assert_eq!(t.hold(sn(&top), "alice"), None);
+    assert_eq!(t.hold(sn("00:11:22:33:44:55"), "alice"), None);
+    assert!(t.is_empty());
+}
+
+/// An echoed `ADD_SUBNET` names us with the stand-in's weight. That must
+/// map back to the entry, or the handler answers `DEL_SUBNET`.
+#[test]
+fn wire_form_maps_back_to_held_entry() {
+    let mut t = SubnetTree::new();
+    t.hold(sn("10.0.0.1/32#10"), "alice");
+    t.add(sn("10.0.0.2/32"), "relay".into());
+    assert!(t.announced_by(&sn("10.0.0.1/32#1010"), "relay", "relay"));
+    assert!(t.announced_by(&sn("10.0.0.2/32"), "relay", "relay"));
+    assert!(!t.announced_by(&sn("10.0.0.1/32#10"), "relay", "relay"));
+    assert!(!t.announced_by(&sn("10.0.0.1/32#1010"), "other", "relay"));
+    assert!(!t.contains(&sn("10.0.0.1/32#10"), "alice"));
+    t.release(&sn("10.0.0.1/32#10"), "alice");
+    assert!(!t.announced_by(&sn("10.0.0.1/32#1010"), "relay", "relay"));
+}
+
+/// `iter` is what purge, the DNS stub and `subnet-up` walk: no stand-ins.
+/// `iter_wire` is what gossip and `dump subnets` send: one line per
+/// stand-in, as ours.
+#[test]
+fn iter_skips_held_and_iter_wire_maps_it() {
+    let mut t = SubnetTree::new();
+    t.add(sn("10.0.0.1/32"), "alice".into());
+    t.hold(sn("10.0.0.1/32"), "alice");
+    t.hold(sn("10.0.0.1/32"), "bob");
+    t.hold(sn("fd00::1/128"), "alice");
+    assert_eq!(t.iter().count(), 1);
+    assert_eq!(t.owned_by("relay"), Vec::new());
+    assert_eq!(t.owned_by("alice"), vec![sn("10.0.0.1/32")]);
+    let wire: Vec<(Subnet, &str)> = t.iter_wire("relay").collect();
+    assert_eq!(
+        wire,
+        vec![
+            (sn("10.0.0.1/32"), "alice"),
+            (sn("10.0.0.1/32#1010"), "relay"),
+            (sn("fd00::1/128#1010"), "relay"),
+        ]
+    );
+    assert_eq!(
+        t.held_for("alice"),
+        vec![sn("10.0.0.1/32"), sn("fd00::1/128")]
+    );
+    assert_eq!(t.held_for("bob"), vec![sn("10.0.0.1/32")]);
 }

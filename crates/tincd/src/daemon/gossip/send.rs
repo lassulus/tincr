@@ -113,11 +113,11 @@ impl Daemon {
             // only myself's subnets, no edges. Peer's edge to us
             // comes from on_ack's send_add_edge.
             let mut lines: Vec<String> = Vec::new();
-            for (subnet, owner) in self.subnets.iter() {
+            for (subnet, owner) in self.subnets.iter_wire(&self.name) {
                 if owner == self.name.as_str() {
                     let msg = SubnetMsg {
                         owner: owner.to_owned(),
-                        subnet: *subnet,
+                        subnet,
                     };
                     lines.push(msg.format(Request::AddSubnet, Self::nonce()));
                 }
@@ -137,10 +137,10 @@ impl Daemon {
         // Pre-format: subnets.iter() borrows &self; conn.send() needs &mut.
         let mut lines: Vec<String> = Vec::new();
 
-        for (subnet, owner) in self.subnets.iter() {
+        for (subnet, owner) in self.subnets.iter_wire(&self.name) {
             let msg = SubnetMsg {
                 owner: owner.to_owned(),
-                subnet: *subnet,
+                subnet,
             };
             lines.push(msg.format(Request::AddSubnet, Self::nonce()));
         }

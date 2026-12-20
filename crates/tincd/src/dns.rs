@@ -568,7 +568,7 @@ fn ptr_owner(qname: &str, cfg: &DnsConfig, subnets: &SubnetTree) -> Option<Strin
         // (matches the ARP handler's gate at `daemon/net.rs:2492`).
         subnets.lookup_ipv4(ip, |_| true).and_then(|(s, o)| {
             if let Subnet::V4 { prefix: 32, .. } = s {
-                o
+                o.node()
             } else {
                 None
             }
@@ -576,7 +576,7 @@ fn ptr_owner(qname: &str, cfg: &DnsConfig, subnets: &SubnetTree) -> Option<Strin
     } else if let Some(ip) = parse_ptr_v6(qname) {
         subnets.lookup_ipv6(&ip, |_| true).and_then(|(s, o)| {
             if let Subnet::V6 { prefix: 128, .. } = s {
-                o
+                o.node()
             } else {
                 None
             }

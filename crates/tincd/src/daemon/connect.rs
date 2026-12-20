@@ -1,11 +1,12 @@
 use super::{ConnId, Daemon, IoWhat, NodeState, TimerWhat};
+use crate::graph::NodeId;
 use crate::underlay::UnderlayAddr;
 use std::net::SocketAddr;
 use std::os::fd::{AsFd, OwnedFd};
 use std::time::Duration;
 
 use crate::addrcache::AddressCache;
-use crate::conn::Connection;
+use crate::conn::{Connection, Doorbell};
 use crate::dispatch::parse_ack;
 use crate::listen::{AddrFamily, fmt_addr};
 use crate::outgoing::{
@@ -32,16 +33,18 @@ use std::net::IpAddr;
 
 impl Daemon {
     /// ACK handler, mutation half. Parse done by `proto::parse_ack`;
-    /// this does the world-model edits.
+    /// this merges the options and hands over to [`Self::activate`],
+    /// unless the peer asked for a doorbell first.
     pub(super) fn on_ack(&mut self, id: ConnId, body: &[u8]) -> Result<bool, DispatchError> {
         let parsed = parse_ack(body)?;
         let conn = self.conn_mut(id);
 
         // `ack_h:237`: replayed ACK after `allow_request=None` would
         // re-run add_edge + send_everything.
-        if conn.active {
+        if conn.active || conn.peer_ack.is_some() {
             return Err(DispatchError::Unauthorized);
         }
+        conn.peer_ack = Some((parsed.his_udp_port, parsed.his_weight));
 
         // PMTU only sticks if both sides set it.
         let mut his = parsed.his_options;
@@ -49,7 +52,10 @@ impl Daemon {
             conn.options.remove(ConnOptions::PMTU_DISCOVERY);
             his.remove(ConnOptions::PMTU_DISCOVERY);
         }
+        // DOORBELL as well, see `ConnOptions::DOORBELL`.
+        let doorbell = (conn.options & his).contains(ConnOptions::DOORBELL);
         conn.options |= his;
+        conn.options.set(ConnOptions::DOORBELL, doorbell);
 
         // Per-host ClampMSS force-set/force-clear after merging
         // peer's options. Peer asked for ClampMSS but our hosts/NAME
@@ -60,6 +66,20 @@ impl Daemon {
 
         conn.allow_request = None;
 
+        // `DORMANT` came first: the peer sleeps. `AWAKE` activates.
+        if conn.doorbell != Doorbell::No {
+            return Ok(false);
+        }
+        Ok(self.activate(id))
+    }
+
+    /// The connection becomes a full meta connection: edge, state dump
+    /// and gossip. After `ACK`, or after `AWAKE` ends a dormant spell.
+    pub(super) fn activate(&mut self, id: ConnId) -> bool {
+        let conn = self.conn_mut(id);
+        let Some((his_udp_port, his_weight)) = conn.peer_ack else {
+            return false;
+        };
         log::info!(target: "tincd::conn",
                    "Connection with {} ({}) activated",
                    conn.name, conn.hostname);
@@ -70,12 +90,12 @@ impl Daemon {
         let edge_addr = conn.address.map(|mut a| {
             // Peer's TCP-source addr, port rewritten to their UDP
             // port ("how do I reach you for data").
-            a.set_port(parsed.his_udp_port);
+            a.set_port(his_udp_port);
             a
         });
         // midpoint: both weights non-negative so rounding mode is
         // moot. midpoint doesn't overflow.
-        let edge_weight = i32::midpoint(parsed.his_weight, conn.estimated_weight);
+        let edge_weight = i32::midpoint(his_weight, conn.estimated_weight);
         let edge_options = conn.options;
 
         let edge_addr = edge_addr.and_then(|a| self.underlay(a));
@@ -160,7 +180,7 @@ impl Daemon {
                 if self.ondemand.is_some() {
                     self.ondemand_race_won(keep);
                 }
-                return Ok(false);
+                return false;
             }
             // graph() covered by unconditional call below.
         }
@@ -252,7 +272,7 @@ impl Daemon {
         if self.ondemand.is_some() {
             self.ondemand_race_won(id);
         }
-        Ok(nw)
+        nw
     }
 
     /// "This outgoing address worked": reset retry backoff, rewind
@@ -339,70 +359,7 @@ impl Daemon {
             log_tap::set_active(false);
         }
 
-        // Clear the back-ref (node outlives conn).
-        let our_edge = conn_nid
-            .and_then(|nid| self.nodes.get_mut(&nid))
-            .and_then(|ns| {
-                if ns.conn == Some(id) {
-                    ns.conn = None;
-                    ns.edge.take()
-                } else {
-                    None
-                }
-            });
-
-        // Edge cleanup. Only fires post-ACK.
-        if let Some(eid) = our_edge {
-            if was_active && !self.settings.tunnelserver {
-                let to_name = conn_name.clone();
-                let my_name = self.name.clone();
-                let line = DelEdge {
-                    from: my_name,
-                    to: to_name,
-                }
-                .format(Self::nonce());
-                // nw covered by `maybe_set_write_any` below.
-                let _nw = self.broadcast_line(&line);
-            }
-
-            self.graph.del_edge(eid);
-            self.edge_addrs.remove(&eid);
-
-            self.run_graph_and_log();
-
-            // Reverse-edge cleanup if peer now unreachable.
-            let peer_unreachable = conn_nid
-                .and_then(|nid| self.graph.node(nid))
-                .is_some_and(|n| !n.reachable);
-            if was_active
-                && peer_unreachable
-                && let Some(peer_nid) = conn_nid
-                && let Some(rev) = self.graph.lookup_edge(peer_nid, self.myself)
-            {
-                if !self.settings.tunnelserver {
-                    let line = DelEdge {
-                        from: conn_name.clone(),
-                        to: self.name.clone(),
-                    }
-                    .format(Self::nonce());
-                    // nw covered by `maybe_set_write_any` below
-                    // (this is the `97ef5af0` callsite that exposed
-                    // the bug class; `#[must_use]` now guards it).
-                    let _nw = self.broadcast_line(&line);
-                }
-                self.graph.del_edge(rev);
-                self.edge_addrs.remove(&rev);
-            }
-
-            // `broadcast_line` queues to outbuf but doesn't arm WRITE
-            // (it returns `nw` for the caller to do that). With
-            // pinginterval=60, the next natural write arm is up to a
-            // minute away — the DEL_EDGE sits in outbuf and the mesh
-            // never learns this peer died. We're edge-triggered
-            // epoll. Exposed by the purge integration test (mid
-            // never gossips bob's death to alice).
-            self.maybe_set_write_any();
-        }
+        self.detach_edge(id, &conn_name, conn_nid, was_active);
 
         // Outgoing retry, unconditionally on `outgoing` as in C. Gating on
         // `was_active` wedged a pre-ACK ping-sweep timeout forever: `on_ping_tick`
@@ -423,6 +380,99 @@ impl Daemon {
         if was_active && conn_outgoing.is_some() && self.ondemand.is_some() {
             self.ondemand_conn_lost();
         }
+        self.doorbell_closed(id, &conn_name);
+    }
+
+    /// Drop our edge to the peer of `id`, and its reverse once the peer is
+    /// unreachable, gossiping `DEL_EDGE` if the connection was past `ACK`.
+    /// On close, and when the connection becomes a doorbell.
+    fn detach_edge(
+        &mut self,
+        id: ConnId,
+        conn_name: &str,
+        conn_nid: Option<NodeId>,
+        was_active: bool,
+    ) {
+        // Clear the back-ref (node outlives conn).
+        let our_edge = conn_nid
+            .and_then(|nid| self.nodes.get_mut(&nid))
+            .and_then(|ns| {
+                if ns.conn == Some(id) {
+                    ns.conn = None;
+                    ns.edge.take()
+                } else {
+                    None
+                }
+            });
+
+        // Edge cleanup. Only fires post-ACK.
+        let Some(eid) = our_edge else {
+            return;
+        };
+        if was_active && !self.settings.tunnelserver {
+            let to_name = conn_name.to_owned();
+            let my_name = self.name.clone();
+            let line = DelEdge {
+                from: my_name,
+                to: to_name,
+            }
+            .format(Self::nonce());
+            // nw covered by `maybe_set_write_any` below.
+            let _nw = self.broadcast_line(&line);
+        }
+
+        self.graph.del_edge(eid);
+        self.edge_addrs.remove(&eid);
+
+        self.run_graph_and_log();
+
+        // Reverse-edge cleanup if peer now unreachable.
+        let peer_unreachable = conn_nid
+            .and_then(|nid| self.graph.node(nid))
+            .is_some_and(|n| !n.reachable);
+        if was_active
+            && peer_unreachable
+            && let Some(peer_nid) = conn_nid
+            && let Some(rev) = self.graph.lookup_edge(peer_nid, self.myself)
+        {
+            if !self.settings.tunnelserver {
+                let line = DelEdge {
+                    from: conn_name.to_owned(),
+                    to: self.name.clone(),
+                }
+                .format(Self::nonce());
+                // nw covered by `maybe_set_write_any` below
+                // (this is the `97ef5af0` callsite that exposed
+                // the bug class; `#[must_use]` now guards it).
+                let _nw = self.broadcast_line(&line);
+            }
+            self.graph.del_edge(rev);
+            self.edge_addrs.remove(&rev);
+        }
+
+        // `broadcast_line` queues to outbuf but doesn't arm WRITE
+        // (it returns `nw` for the caller to do that). With
+        // pinginterval=60, the next natural write arm is up to a
+        // minute away — the DEL_EDGE sits in outbuf and the mesh
+        // never learns this peer died. We're edge-triggered
+        // epoll. Exposed by the purge integration test (mid
+        // never gossips bob's death to alice).
+        self.maybe_set_write_any();
+    }
+
+    /// An active connection becomes a doorbell we hold: its edges go
+    /// away as if it had closed, and gossip no longer reaches it.
+    pub(super) fn park(&mut self, id: ConnId) {
+        let Some(conn) = self.conns.get_mut(id) else {
+            return;
+        };
+        let was_active = mem::take(&mut conn.active);
+        conn.activated_at = None;
+        conn.pinged = false;
+        conn.last_ping_sent = None;
+        let name = conn.name.clone();
+        let nid = self.node_ids.get(&name).copied();
+        self.detach_edge(id, &name, nid, was_active);
     }
 
     /// Non-blocking drain of the off-thread resolver into `dns_hints` /

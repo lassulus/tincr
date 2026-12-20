@@ -1,0 +1,132 @@
+# `OnDemand`: sleeping nodes
+
+A node with `OnDemand = yes`, typically a phone, sleeps while the VPN
+is unused. Asleep it keeps a single dormant meta connection, its
+doorbell, and one timer that checks it. A peer that stays awake holds
+the other end, takes the sleeper's packets and wakes it.
+
+## 1. Sleep and wake
+
+**Going to sleep.** After `IdleTimeout` seconds without traffic the
+node asks a `ConnectTo` peer to hold its doorbell and closes every
+other meta connection. It leaves the graph, and a sleeper without a
+doorbell is unreachable until it wakes itself. All timers stop except the
+doorbell check and the systemd watchdog, and resume on wake with their
+full interval. The control socket is still served. Incoming meta
+connections are refused, because a peer with an outgoing slot to the
+sleeper would redial after every sleep and wake it again.
+
+**Waking up.** Two things wake the node: a packet from its own device,
+or `WAKE` on the doorbell. The cause is logged.
+
+**Reconnecting.** A node woken over the doorbell answers `AWAKE` and
+keeps using that connection. A node without a doorbell dials all
+`ConnectTo` peers at once, keeps the first to complete the handshake
+and closes the others. The fastest handshake belongs to the closest
+peer: the local node on a LAN, the nearest public one on mobile. When
+the kept connection fails, all are dialled again. Since only one
+connection is kept, all `ConnectTo` peers must belong to the same
+connected mesh.
+
+**Data.** Packets travel directly between peers over UDP as usual,
+including `LocalDiscovery`. Packets that have no route or tunnel key
+yet are held for up to 10 s, so the first ping succeeds.
+
+### Traffic that keeps a node awake
+
+Only directed unicast keeps a node awake or wakes it: packets from the
+device and packets that peers deliver to it. The following never
+count, because on a real mesh this traffic is steady and would keep
+the node up forever:
+
+- multicast and broadcast, including the broadcast address of a known
+  subnet and a `BroadcastSubnet`
+- IPv6 link-local
+- queries to `DNSAddress`
+- answers the daemon makes itself: ARP, NDP, ICMP and DNS
+
+### Restrictions
+
+`OnDemand` needs router mode on a TUN device and is refused at startup
+together with:
+
+- **`DeviceStandby`:** `tinc-up` would wait for a peer, while waking
+  waits for a packet from the interface `tinc-up` configures.
+- **A TAP device:** the kernel wants ARP or NDP answered before it
+  sends the packet that would wake the node.
+- **`UPnP`:** its thread never sleeps.
+
+`Shards` is forced to 1.
+
+## 2. Doorbell
+
+The diagrams are animated and loop. The text adds what they leave out.
+
+| Request | Direction | Meaning |
+|---|---|---|
+| `DORMANT [SECONDS]` | sleeper to relay | Hold this connection as my doorbell and probe it every `SECONDS` (default 540). |
+| `DORMANT 0 SECONDS` | relay to sleeper | Held, with the interval the relay set. |
+| `DORMANT 1` | relay to sleeper | Refused. |
+| `WAKE` | relay to sleeper | A packet for you is waiting here. |
+| `AWAKE` | sleeper to relay | I am awake, this is a normal meta connection again. |
+
+Every router-mode node that forwards packets and runs without
+`OnDemand` is a relay. It needs no configuration and announces
+itself with an option bit in its `ACK`. Every `DORMANT` gets exactly
+one answer.
+
+### Park
+
+![Park](ondemand/1-park.svg)
+
+- A relay holds up to 100 sleepers and refuses a connection it cannot
+  probe with TCP keepalive.
+- The relay stands in for the subnets the mesh attributes to the
+  sleeper and for the `Subnet` lines of its own `hosts/SLEEPER`.
+  Gossip from the sleeper on the doorbell is ignored.
+- A third node with `StrictSubnets` accepts a stand-in only if its own
+  `hosts/RELAY` lists it.
+
+### Wake
+
+![Wake](ondemand/2-wake.svg)
+
+- Only directed unicast is held and rings, as defined in section 1.
+- `WAKE` is repeated every 3 s while packets wait, because a TCP ACK
+  only shows that the sleeper's kernel received it.
+
+![WAKE cutoff](ondemand/3-wake-cutoff.svg)
+
+- A packet still held after 15 s gets ICMP unreachable.
+
+### Sleeper
+
+![State machine](ondemand/6-state-machine.svg)
+
+- The sleeper asks a peer only after its `ACK` showed the relay bit.
+- A sleeper without a doorbell retries with a backoff that restarts on
+  a network change. It stops once every `ConnectTo` peer is known to
+  be no relay.
+
+![Network change](ondemand/4-network-change.svg)
+
+- The front end reports a network change over the control socket,
+  with an optional network id.
+
+![Keepalive](ondemand/5-keepalive.svg)
+
+- `DoorbellKeepalive` fixes the interval. Unset, the interval adapts
+  as shown, with one state per network id, kept in memory.
+- The check runs on a clock that counts suspend, so an overdue check
+  fires on resume. A front end that schedules its own alarm can run
+  the check over the control socket.
+- Without such reports, a node reads a network change as a dead NAT
+  mapping and settles on a short interval. It stays reachable and
+  pays in energy.
+
+### Limits
+
+- A relay cannot tell a sleeping node from one whose NAT mapping died.
+  Such a doorbell attracts traffic until keepalive or the cutoff
+  removes it.
+- A network with a NAT timeout under 2 min keeps losing its doorbell.

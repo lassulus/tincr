@@ -115,15 +115,15 @@ impl RxDstMemo {
             return v;
         }
         let addr = Ipv4Addr::from(dst);
-        // `Some((_, Some(owner)))` ⇒ subnet found, owned (not
-        // broadcast). Broadcast (`owner=None`) is slow-path
+        // A node owner ⇒ subnet found, owned (not
+        // broadcast). Broadcast is slow-path
         // (broadcast_packet has side effects). Unreachable owner
         // would still match `owner == myself_name` if we own a
         // subnet — and we're always reachable to ourselves.
         let mine = snap
             .subnets
             .lookup_ipv4(addr, |_| true)
-            .and_then(|(_, o)| o)
+            .and_then(|(_, o)| o.node())
             .is_some_and(|o| o == &*snap.myself_name);
         self.v4 = Some((dst, mine));
         mine
@@ -140,7 +140,7 @@ impl RxDstMemo {
         let mine = snap
             .subnets
             .lookup_ipv6(&addr, |_| true)
-            .and_then(|(_, o)| o)
+            .and_then(|(_, o)| o.node())
             .is_some_and(|o| o == &*snap.myself_name);
         self.v6 = Some((dst, mine));
         mine
@@ -438,6 +438,23 @@ mod tests {
             tunnels,
         };
         (snap, bob, inkey)
+    }
+
+    /// A stand-in for a sleeper is not our own subnet: the fast path
+    /// would write the packet to our device instead of ringing.
+    #[test]
+    fn dst_memo_does_not_take_held_for_as_local() {
+        let (mut snap, _, _) = fixture();
+        let mut st = SubnetTree::new();
+        st.add("10.0.0.0/24".parse().unwrap(), "alice".into());
+        st.hold("10.0.0.7/32".parse().unwrap(), "carol");
+        st.hold("fd00::7/128".parse().unwrap(), "carol");
+        snap.subnets = Arc::new(st);
+        let mut memo = RxDstMemo::default();
+        assert!(memo.probe_v4([10, 0, 0, 1], &snap));
+        assert!(!memo.probe_v4([10, 0, 0, 7], &snap));
+        let v6: Ipv6Addr = "fd00::7".parse().unwrap();
+        assert!(!memo.probe_v6(v6.octets(), &snap));
     }
 
     /// THE positive test (lesson from F8). Full roundtrip: encrypt

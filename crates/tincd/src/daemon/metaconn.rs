@@ -9,7 +9,7 @@ use std::path::Path;
 use std::time::Duration;
 use std::time::SystemTime;
 
-use crate::conn::{Connection, FeedResult, SptpsEvent};
+use crate::conn::{Connection, Doorbell, FeedResult, SptpsEvent};
 use crate::dispatch::{
     CtlReq, DispatchError, DispatchResult, IdCtx, IdOk, check_gate, handle_control, handle_id,
     record_body, send_ack,
@@ -311,9 +311,10 @@ impl Daemon {
         let (r, nw) = handle_control(conn, line);
         match r {
             DispatchResult::DumpSubnets => {
+                // A stand-in shows as peers see it: ours, at its wire weight.
                 let rows: Vec<String> = self
                     .subnets
-                    .iter()
+                    .iter_wire(&self.name)
                     .map(|(subnet, owner)| {
                         format!(
                             "{} {} {} {}",
@@ -601,6 +602,15 @@ impl Daemon {
                         self.flush_graph_dirty();
                     }
                     let result = match req {
+                        // A dormant sleeper has nothing to tell the mesh.
+                        Request::AddSubnet
+                        | Request::DelSubnet
+                        | Request::AddEdge
+                        | Request::DelEdge
+                            if self.conn(id).doorbell == Doorbell::Held =>
+                        {
+                            Ok(false)
+                        }
                         Request::Ack => self.on_ack(id, body),
                         Request::AddSubnet => self.on_add_subnet(id, body),
                         Request::DelSubnet => self.on_del_subnet(id, body),
@@ -614,6 +624,10 @@ impl Daemon {
                             let conn = self.conn_mut(id);
                             Ok(conn.send(format_args!("{}", Request::Pong)))
                         }
+                        Request::Dormant => self.on_dormant(id, body),
+                        Request::Awake => Ok(self.on_awake(id)),
+                        // For a sleeper. We never are one to our peers.
+                        Request::Wake => Ok(false),
                         Request::Pong => {
                             // Real clock, not `self.timers.now()`: that
                             // is cached at `tick()` before `epoll_wait`

@@ -10,6 +10,7 @@ use super::{
 use crate::underlay::UnderlayAddr;
 
 use crate::clock;
+use crate::conn::Doorbell;
 use crate::keys;
 use std::collections::BTreeSet;
 use std::io;
@@ -115,6 +116,12 @@ impl Daemon {
                             conn.name, conn.hostname);
                 // terminate() keys DEL_EDGE on conn.active.
                 self.terminate(id);
+                continue;
+            }
+
+            // A held doorbell is probed by the kernel at the interval its
+            // sleeper asked for. Our `PING` would wake the sleeper's radio.
+            if conn.doorbell == Doorbell::Held {
                 continue;
             }
 
@@ -671,15 +678,19 @@ impl Daemon {
         // removed → send DEL, subnet-down, del
         let myname = self.name.clone();
         for s in diff.removed {
-            let line = SubnetMsg {
-                owner: myname.clone(),
-                subnet: s,
-            }
-            .format(Request::DelSubnet, Self::nonce());
-            // nw covered by `maybe_set_write_any` at fn end.
-            let _nw = self.broadcast_line(&line);
-            self.run_subnet_script(false, &myname, &s);
             self.subnets.del(&s, &myname);
+            // A stand-in for a sleeper has the same wire form: peers
+            // must keep it.
+            if !self.subnets.announced_by(&s, &myname, &myname) {
+                let line = SubnetMsg {
+                    owner: myname.clone(),
+                    subnet: s,
+                }
+                .format(Request::DelSubnet, Self::nonce());
+                // nw covered by `maybe_set_write_any` at fn end.
+                let _nw = self.broadcast_line(&line);
+            }
+            self.run_subnet_script(false, &myname, &s);
             // mac_table sync (rare in practice)
             if let Subnet::Mac { addr, .. } = s {
                 self.mac_table.remove(&addr);

@@ -104,7 +104,7 @@ impl Daemon {
             IpAddr::V4(a) => self.subnets.lookup_ipv4(a, reachable)?,
             IpAddr::V6(a) => self.subnets.lookup_ipv6(&a, reachable)?,
         };
-        Some((*subnet, owner?.to_owned()))
+        Some((*subnet, owner.node()?.to_owned()))
     }
 
     /// Emit `18 14 LEN\n` plus the full eth frame to each pcap subscriber
@@ -322,7 +322,6 @@ impl Daemon {
     }
 
     /// `RouteResult` dispatch. Shared by Router and Switch paths.
-    #[expect(clippy::needless_pass_by_value)] // consumed by match (moves out NodeId from variants)
     pub(in crate::daemon) fn dispatch_route_result(
         &mut self,
         result: RouteResult<NodeId>,
@@ -335,6 +334,7 @@ impl Daemon {
                 false
             }
             RouteResult::Forward { to: to_nid } => self.dispatch_forward(to_nid, data, from),
+            RouteResult::Held { sleeper } => self.doorbell_ring(&sleeper, data, from),
             RouteResult::Unreachable {
                 icmp_type,
                 icmp_code,
