@@ -19,7 +19,6 @@ use gossip::GraphDirty;
 use slotmap::SlotMap;
 use tinc_conf::HostDirs;
 use tinc_crypto::sign::SigningKey;
-use tinc_device::Device;
 use tinc_proto::AddrStr;
 
 use crate::conn::Connection;
@@ -41,6 +40,7 @@ pub(crate) mod intervals;
 mod metaconn;
 pub(crate) mod net;
 pub use net::MAX_PENDING_META;
+mod ondemand;
 mod periodic;
 mod punch;
 mod purge;
@@ -66,6 +66,7 @@ use crate::shard::NodeView;
 use crate::shard::TunnelHandles;
 use crate::shard::TxSnapshot;
 use crate::shard::runtime::ShardRuntime;
+use net::devio::DeviceIo;
 pub(crate) use settings::{
     load_settings, parse_connect_to_from_config, parse_subnets_from_config, read_sptps_kex,
 };
@@ -145,6 +146,30 @@ pub enum TimerWhat {
     Punch(NodeId),
     /// One-shot: replay RST-killed punch dials from the same ports.
     PunchRedial(NodeId),
+    /// `OnDemand`: idle check while awake.
+    OnDemandIdle,
+    /// `OnDemand`: earliest held-packet deadline.
+    OnDemandHold,
+}
+
+impl TimerWhat {
+    /// Whether the timer keeps running while an `OnDemand` daemon is
+    /// asleep. Everything else would wake the CPU for a mesh nobody is
+    /// using. No wildcard arm, so a new timer has to be classified.
+    pub(crate) const fn runs_asleep(self) -> bool {
+        match self {
+            Self::Watchdog | Self::OnDemandHold => true,
+            Self::Ping
+            | Self::Periodic
+            | Self::KeyExpire
+            | Self::AgePastRequests
+            | Self::AgeSubnets
+            | Self::RetryOutgoing(_)
+            | Self::Punch(_)
+            | Self::PunchRedial(_)
+            | Self::OnDemandIdle => false,
+        }
+    }
 }
 
 /// TERM/QUIT/INT all map to Exit.
@@ -203,9 +228,8 @@ pub struct Daemon {
     pub(crate) conns: SlotMap<ConnId, Connection>,
 
     // substrate.
-    /// The TUN/TAP. `Box<dyn>` - the variant (`Dummy`/`Tun`/`Fd`/
-    /// `Raw`/`Bsd`) is chosen at setup time by `DeviceType`.
-    pub(crate) device: Box<dyn Device>,
+    /// The TUN/TAP chosen by `DeviceType`.
+    pub(crate) device: DeviceIo,
 
     /// The control listener.
     pub(crate) control: ControlSocket,
@@ -554,6 +578,9 @@ pub struct Daemon {
 
     /// Data-plane worker threads (`Shards > 1`); empty otherwise.
     pub(crate) shards: ShardRuntime,
+
+    /// `OnDemand = yes` sleep/wake state; `None` otherwise.
+    pub(crate) ondemand: Option<ondemand::OnDemand>,
 }
 
 impl Daemon {
@@ -728,7 +755,11 @@ impl Daemon {
             // tick(): cache `now`, drain expired. Ignore returned
             // deadline — handlers below re-arm, recompute after.
             let _ = self.timers.tick(&mut fired_timers);
-            for &t in &fired_timers {
+            for (i, &t) in fired_timers.iter().enumerate() {
+                // An earlier handler of this tick put us to sleep.
+                if self.timers.skip(i) {
+                    continue;
+                }
                 match t {
                     TimerWhat::Ping => self.on_ping_tick(),
                     TimerWhat::AgePastRequests => self.on_age_past_requests(),
@@ -756,6 +787,8 @@ impl Daemon {
                     TimerWhat::PunchRedial(nid) => {
                         self.on_punch_redial_timer(nid);
                     }
+                    TimerWhat::OnDemandIdle => self.on_ondemand_idle(),
+                    TimerWhat::OnDemandHold => self.ondemand_flush(),
                 }
             }
 
@@ -854,6 +887,14 @@ impl Daemon {
             // drain here. Once-per-turn batching is fine: log lines
             // accumulate in outbuf until the next WRITE event anyway.
             self.flush_log_tap();
+            // Held packets go once their route or key shows up.
+            if self
+                .ondemand
+                .as_ref()
+                .is_some_and(ondemand::OnDemand::has_held)
+            {
+                self.ondemand_flush();
+            }
         }
 
         log::info!(target: "tincd", "Terminating");

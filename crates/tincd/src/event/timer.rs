@@ -39,6 +39,10 @@ struct Slot<W> {
     /// Current map key, when armed. Stored so `del`/`set` can find
     /// the map entry to remove without scanning.
     at: Option<(Instant, u64)>,
+    /// The duration last passed to `set`.
+    interval: Duration,
+    /// Would be armed if the wheel were not suspended.
+    parked: bool,
 }
 
 /// Re-armable timer wheel.
@@ -69,6 +73,11 @@ pub(crate) struct Timers<W> {
     /// lib.rs "now: cached" section for why this
     /// is correctness not optimization.
     now: Instant,
+
+    /// `Some` while suspended: says which timers keep running.
+    runs_suspended: Option<fn(W) -> bool>,
+    /// Slot of each timer the last `tick` returned, in the same order.
+    fired: Vec<usize>,
 }
 
 impl<W: Copy> Timers<W> {
@@ -81,13 +90,20 @@ impl<W: Copy> Timers<W> {
             dropped: Rc::default(),
             seq: 0,
             now: Instant::now(),
+            runs_suspended: None,
+            fired: Vec::new(),
         }
     }
 
     /// Allocate a timer slot; `set` arms it separately.
     pub(crate) fn add(&mut self, what: W) -> TimerHandle {
         self.reap();
-        let slot = Some(Slot { what, at: None });
+        let slot = Some(Slot {
+            what,
+            at: None,
+            interval: Duration::ZERO,
+            parked: false,
+        });
         let idx = if let Some(idx) = self.free.pop() {
             #[expect(
                 clippy::indexing_slicing,
@@ -116,6 +132,7 @@ impl<W: Copy> Timers<W> {
     }
 
     /// Arm a timer `after` the cached `now`, replacing any existing entry.
+    /// While suspended, a timer that does not run then is only parked.
     #[expect(
         clippy::indexing_slicing,
         clippy::expect_used,
@@ -125,6 +142,11 @@ impl<W: Copy> Timers<W> {
         let slot = self.slots[h.idx].as_mut().expect("live handle");
         if let Some(old_key) = slot.at.take() {
             self.by_deadline.remove(&old_key);
+        }
+        slot.interval = after;
+        slot.parked = self.runs_suspended.is_some_and(|runs| !runs(slot.what));
+        if slot.parked {
+            return;
         }
         // Saturate instead of panicking on absurd `after` values.
         let when = self
@@ -136,6 +158,64 @@ impl<W: Copy> Timers<W> {
         slot.at = Some(key);
         let prev = self.by_deadline.insert(key, h.idx);
         debug_assert!(prev.is_none(), "seq tiebreak collided — impossible");
+    }
+
+    /// Stop every timer for which `runs` is false until [`Self::resume`].
+    /// With none of the others armed, poll blocks without a timeout.
+    pub(crate) fn suspend(&mut self, runs: fn(W) -> bool) {
+        self.reap();
+        self.runs_suspended = Some(runs);
+        for slot in self.slots.iter_mut().flatten() {
+            if !runs(slot.what)
+                && let Some(key) = slot.at.take()
+            {
+                self.by_deadline.remove(&key);
+                slot.parked = true;
+            }
+        }
+    }
+
+    /// Re-arm every parked timer with the full duration it was last set
+    /// to. Time spent suspended does not count.
+    pub(crate) fn resume(&mut self) {
+        self.reap();
+        self.runs_suspended = None;
+        for idx in 0..self.slots.len() {
+            if let Some(slot) = self.slots.get_mut(idx).and_then(Option::as_mut)
+                && slot.parked
+            {
+                slot.parked = false;
+                let after = slot.interval;
+                self.seq += 1;
+                let key = (self.now + after, self.seq);
+                slot.at = Some(key);
+                self.by_deadline.insert(key, idx);
+            }
+        }
+    }
+
+    /// Whether the handler of entry `i` of the last `tick` must not run
+    /// because the wheel was suspended since. The timer is parked instead,
+    /// so a handler that would have re-armed it loses nothing.
+    pub(crate) fn skip(&mut self, i: usize) -> bool {
+        let Some(runs) = self.runs_suspended else {
+            return false;
+        };
+        let Some(slot) = self
+            .fired
+            .get(i)
+            .and_then(|&idx| self.slots.get_mut(idx))
+            .and_then(Option::as_mut)
+        else {
+            return false;
+        };
+        if runs(slot.what) {
+            return false;
+        }
+        if slot.at.is_none() {
+            slot.parked = true;
+        }
+        true
     }
 
     /// Free the slots of dropped handles.
@@ -158,6 +238,7 @@ impl<W: Copy> Timers<W> {
     /// disarmed until the daemon `set`s it again.
     pub(crate) fn tick(&mut self, out: &mut Vec<W>) -> Option<Duration> {
         out.clear();
+        self.fired.clear();
         self.reap();
         // Single clock read per execute.
         self.now = Instant::now();
@@ -178,6 +259,7 @@ impl<W: Copy> Timers<W> {
                 // Disarm. Auto-del not ported (see doc).
                 slot.at = None;
                 out.push(slot.what);
+                self.fired.push(idx);
             }
         }
     }
@@ -386,6 +468,70 @@ mod tests {
         // But not freed — re-arm works without re-adding.
         t.set(&ping, Duration::from_secs(1));
         assert!(!t.is_idle());
+    }
+
+    fn runs(w: What) -> bool {
+        matches!(w, What::Retry(_))
+    }
+
+    #[test]
+    fn suspend_parks_and_resume_rearms_in_full() {
+        let mut t = Timers::new();
+        let ping = t.add_after(What::Ping, Duration::from_millis(20));
+        let _retry = t.add_after(What::Retry(1), Duration::from_millis(1));
+        let periodic = t.add(What::Periodic);
+        t.suspend(runs);
+        // Set while suspended: parked too.
+        t.set(&periodic, Duration::from_millis(20));
+        sleep(Duration::from_millis(30));
+        let mut out = Vec::new();
+        assert_eq!(t.tick(&mut out), None);
+        assert_eq!(out, vec![What::Retry(1)]);
+
+        t.resume();
+        let left = t.tick(&mut out);
+        assert!(
+            left.is_some_and(|d| d > Duration::from_millis(10)),
+            "{left:?}"
+        );
+        assert_eq!(out, vec![]);
+        drop(ping);
+        sleep(Duration::from_millis(25));
+        t.tick(&mut out);
+        assert_eq!(out, vec![What::Periodic]);
+    }
+
+    /// A timer drained in the same tick as the one whose handler suspends
+    /// the wheel: its handler is skipped and it comes back on resume.
+    #[test]
+    fn skip_parks_a_timer_fired_before_suspend() {
+        let mut t = Timers::new();
+        let _ping = t.add_after(What::Ping, Duration::ZERO);
+        let _retry = t.add_after(What::Retry(1), Duration::ZERO);
+        let mut out = Vec::new();
+        t.tick(&mut out);
+        assert_eq!(out, vec![What::Ping, What::Retry(1)]);
+        assert!(!t.skip(0));
+        t.suspend(runs);
+        assert!(t.skip(0));
+        assert!(!t.skip(1));
+        assert!(t.is_idle());
+        t.resume();
+        t.tick(&mut out);
+        assert_eq!(out, vec![What::Ping]);
+    }
+
+    /// A one-shot timer that fired and was handled stays off on resume.
+    #[test]
+    fn resume_leaves_handled_timers_alone() {
+        let mut t = Timers::new();
+        let _ping = t.add_after(What::Ping, Duration::ZERO);
+        let mut out = Vec::new();
+        t.tick(&mut out);
+        t.tick(&mut out);
+        t.suspend(runs);
+        t.resume();
+        assert!(t.is_idle());
     }
 
     /// Multiple timers, mixed expiry. Drains all <= now in one tick.

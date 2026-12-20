@@ -68,7 +68,7 @@ impl Daemon {
         log::debug!(target: "tincd::net",
                     "route: ARP reply for {target} (owner {})",
                     owner.unwrap_or("(broadcast)"));
-        if let Err(e) = self.device.write(&reply) {
+        if let Err(e) = self.device.reply(&reply) {
             log::debug!(target: "tincd::net",
                         "Error writing ARP reply to device: {e}");
         }
@@ -123,7 +123,7 @@ impl Daemon {
         log::debug!(target: "tincd::net",
                     "route: NDP advert for {target} (owner {})",
                     owner.unwrap_or("(broadcast)"));
-        if let Err(e) = self.device.write(&reply) {
+        if let Err(e) = self.device.reply(&reply) {
             log::debug!(target: "tincd::net",
                         "Error writing NDP advert to device: {e}");
         }
@@ -214,7 +214,7 @@ impl Daemon {
         if let Some(from) = from {
             return self.send_sptps_packet(from, reply);
         }
-        if let Err(e) = self.device.write(reply) {
+        if let Err(e) = self.device.reply(reply) {
             log::debug!(target: "tincd::net",
                         "Error writing ICMP to device: {e}");
         }

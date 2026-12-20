@@ -7,6 +7,7 @@ use nix::sys::socket::MultiHeaders;
 use nix::sys::socket::SockaddrStorage;
 
 mod device;
+pub(crate) mod devio;
 pub(crate) mod helpers;
 mod icmp;
 mod route;

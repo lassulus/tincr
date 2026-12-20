@@ -233,6 +233,56 @@ that answers
 from the subnet table.
 .It Va DNSSuffix Li = Ar DOMAIN Bq tincr extension
 Zone suffix for the stub resolver.
+.It Va OnDemand Li = yes | no Pq no Bq tincr extension
+Sleep while the VPN is unused.
+A sleeping daemon has no meta connection and no running timer, so it
+causes no wakeups and sends no packets.
+Meant for phones.
+.Pp
+A unicast packet from the device for the VPN wakes the daemon.
+It dials all
+.Va ConnectTo
+peers at once and keeps the first to complete the handshake, usually
+the closest one.
+The others are closed, so all
+.Va ConnectTo
+peers must belong to the same connected mesh.
+If the kept connection fails, all are dialled again.
+Packets that have no route or tunnel key yet are held for up to 10
+seconds, so the first packet of a flow is delivered.
+Data still goes directly over UDP wherever possible.
+.Pp
+After
+.Va IdleTimeout
+seconds without such traffic the daemon closes its meta connections and
+sleeps.
+While asleep it refuses incoming meta connections, and traffic from
+other nodes towards it does not wake it.
+Only the systemd watchdog, if enabled, keeps running.
+.Pp
+.Va OnDemand
+needs router mode on a TUN device.
+It is an error together with
+.Va DeviceStandby
+or
+.Va UPnP ,
+and
+.Va Shards
+is forced to 1.
+Combine it with
+.Va AutoConnect
+= no.
+.It Va IdleTimeout Li = Ar SECONDS Pq 300 Bq tincr extension
+Seconds without unicast traffic after which an
+.Va OnDemand
+daemon goes back to sleep.
+Packets from the device count, and packets that peers deliver to it.
+Multicast, broadcast, IPv6 link-local and queries to
+.Va DNSAddress
+never count and never wake the daemon, so discovery chatter on the mesh
+cannot keep it awake.
+Broadcast includes the broadcast address of a known subnet and a
+.Va BroadcastSubnet .
 .El
 .Ss Accepted but ignored
 The following server variables are recognised by the parser for

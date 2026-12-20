@@ -1,4 +1,5 @@
 use super::super::Daemon;
+use super::super::ondemand::LOG_TARGET as ONDEMAND_LOG;
 use super::{PUNT_DRAIN_CAP, UDP_RX_BATCH, UDP_RX_BUFSZ, UdpRxBatch, ss_to_std};
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 use nix::sys::socket::{SockaddrStorage as NixSS, recvfrom};
@@ -17,9 +18,7 @@ use crate::tunnel::{MTU, Via};
 
 use crate::event::Io;
 use crate::graph::NodeId;
-use tinc_device::{Device, GroBucket};
 
-use super::helpers;
 #[cfg(target_os = "macos")]
 use super::macos_rx;
 use crate::set_nosigpipe;
@@ -88,6 +87,16 @@ impl Daemon {
             return; // `sock` drops → close
         }
 
+        // An `OnDemand` daemon wakes only for its own device's traffic. A
+        // peer holding an outgoing slot to us (its `AutoConnect` picked us
+        // while awake) redials the moment our idle close drops it; waking
+        // for that would undo every sleep.
+        if self.ondemand.as_ref().is_some_and(|od| od.asleep) {
+            log::info!(target: ONDEMAND_LOG,
+                       "Refusing connection from {peer}: asleep");
+            return; // `sock` drops → close
+        }
+
         // Checked after accept: refusing to accept would busy-loop
         // LT epoll. accept+close is cheap; the SPTPS state isn't.
         if self.pending_meta >= MAX_PENDING_META {
@@ -139,14 +148,6 @@ impl Daemon {
             self.pending_meta += 1;
             log::info!(target: "tincd::conn", "Connection from {peer}");
         }
-    }
-
-    /// RX fast-path TUN sink, the GRO arm of `send_packet_myself` as an associated
-    /// fn so the dispatch loop can call it with `tx_snap` borrowed out of `self`
-    /// (`&mut device` + `&mut gro` are disjoint). `data` is `[synth_eth:14][IP]`;
-    /// the offer wants raw IP. `gro = None` writes immediately.
-    fn rx_fast_sink(device: &mut Box<dyn Device>, gro: &mut Option<GroBucket>, data: &mut [u8]) {
-        helpers::gro_offer_or_write(device.as_mut(), gro, data);
     }
 
     /// Wire layout `[dst_id:6][src_id:6][sptps...]`; the 12-byte prefix is outside
@@ -291,9 +292,9 @@ impl Daemon {
                 // offer or TUN write inline. Without GRO (Darwin utun) use `write_stage` so
                 // the batch ships in one `sendmsg_x`; elsewhere that is plain `write`.
                 if gro.is_some() {
-                    Self::rx_fast_sink(&mut self.device, &mut gro, frame);
-                } else if let Err(e) = self.device.write_stage(frame) {
-                    log::debug!(target: "tincd::net", "Error writing to device: {e}");
+                    self.device.deliver(&mut gro, frame, &self.subnets);
+                } else {
+                    self.device.deliver_staged(frame, &self.subnets);
                 }
                 continue;
             }
@@ -301,9 +302,7 @@ impl Daemon {
             // Slow path. Flush staged TUN writes first so a.
             // slow-path `device.write` doesn't reorder past staged
             // fast-path frames from the same flow.
-            if let Err(e) = self.device.write_flush() {
-                log::debug!(target: "tincd::net", "device write_flush: {e}");
-            }
+            self.device.flush_staged();
             // Park the bucket in self for the
             // duration of this one packet's journey through
             // handle_incoming_vpn_packet → forward_packet →
@@ -314,14 +313,11 @@ impl Daemon {
             self.handle_incoming_vpn_packet(pkt, peer, i);
             gro = self.dp.gro_bucket.take();
         }
-        // Restore before gro_flush takes &mut self.
         self.tx_snap = snap;
         self.dp.rx_fast_scratch = rx_fast_scratch;
-        if let Err(e) = self.device.write_flush() {
-            log::debug!(target: "tincd::net", "device write_flush: {e}");
-        }
+        self.device.flush_staged();
         if let Some(mut bucket) = gro {
-            self.gro_flush(&mut bucket);
+            self.device.flush_gro(&mut bucket);
             // 64KB stays warm for the next batch.
             self.dp.gro_bucket_spare = Some(bucket);
         }
