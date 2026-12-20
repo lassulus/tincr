@@ -242,8 +242,8 @@ receives every lookup.
 With several resolvers the first answer is used.
 .It Va OnDemand Li = yes | no Pq no Bq tincr extension
 Sleep while the VPN is unused.
-A sleeping daemon has no meta connection and no running timer, so it
-causes no wakeups and sends no packets.
+A sleeping daemon keeps a single dormant meta connection, its doorbell,
+and one timer that checks it.
 Meant for phones.
 .Pp
 A unicast packet from the device for the VPN wakes the daemon.
@@ -261,11 +261,12 @@ Data still goes directly over UDP wherever possible.
 .Pp
 After
 .Va IdleTimeout
-seconds without such traffic the daemon closes its meta connections and
-sleeps.
-While asleep it refuses incoming meta connections, and traffic from
-other nodes towards it does not wake it.
-Only the systemd watchdog, if enabled, keeps running.
+seconds without such traffic the daemon asks a
+.Va ConnectTo
+peer to hold its doorbell, closes its other meta connections and sleeps.
+That peer keeps packets for the sleeping node and wakes it over the
+doorbell.
+While asleep the daemon refuses incoming meta connections.
 .Pp
 A router-mode node without
 .Va OnDemand
@@ -280,9 +281,6 @@ shows, and the kernel probes the connection with TCP keepalive.
 A connection through
 .Va Proxy
 = exec cannot be probed and is refused as a doorbell.
-This version of
-.Nm tincd
-does not ask for a doorbell itself.
 .Pp
 .Va OnDemand
 needs router mode on a TUN device.
@@ -307,6 +305,12 @@ never count and never wake the daemon, so discovery chatter on the mesh
 cannot keep it awake.
 Broadcast includes the broadcast address of a known subnet and a
 .Va BroadcastSubnet .
+.It Va DoorbellKeepalive Li = Ar SECONDS Bq tincr extension
+How often the peer that holds the doorbell of an
+.Va OnDemand
+daemon probes it, between 60 and 3600.
+Unset, the daemon adapts the interval to the network, between 2 and 28
+minutes.
 .El
 .Ss Accepted but ignored
 The following server variables are recognised by the parser for
