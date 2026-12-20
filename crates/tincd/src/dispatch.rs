@@ -38,6 +38,12 @@ bitflags::bitflags! {
         const PMTU_DISCOVERY = 0x0004;
         /// `OPTION_CLAMP_MSS`: default on.
         const CLAMP_MSS      = 0x0008;
+        /// tincr only: holds doorbells of sleeping `OnDemand` nodes
+        /// (`docs/design/ondemand.md`). Below the `PROT_MINOR` byte, far
+        /// from C's bits. Kept on a connection only if both ends set it:
+        /// C ORs the peer's bit into its own edge, so only an edge pair
+        /// carrying it both ways proves both endpoints capable.
+        const DOORBELL       = 0x0080_0000;
     }
 }
 
@@ -300,9 +306,12 @@ pub(crate) fn check_gate(conn: &Connection, line: &[u8]) -> Result<Request, Disp
 
     let req = Request::from_id(reqno).ok_or(DispatchError::UnknownRequest)?;
 
-    // `None` = all requests allowed.
+    // `None` = all requests allowed. `DORMANT` may stand right before the
+    // `ACK` it modifies: a sleeper that dials for a doorbell never wants
+    // the connection active.
     if let Some(allowed) = conn.allow_request
         && allowed != req
+        && !(allowed == Request::Ack && req == Request::Dormant)
     {
         return Err(DispatchError::Unauthorized);
     }
@@ -764,6 +773,9 @@ pub(crate) fn send_ack(
         .unwrap_or_else(|| myself_options.contains(ConnOptions::CLAMP_MSS))
     {
         opts |= ConnOptions::CLAMP_MSS;
+    }
+    if myself_options.contains(ConnOptions::DOORBELL) {
+        opts |= ConnOptions::DOORBELL;
     }
     conn.options = opts;
 

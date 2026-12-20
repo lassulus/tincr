@@ -274,6 +274,24 @@ pub(crate) struct Connection {
     pub log_level: Option<log::Level>,
     /// Gossip re-forward rate limit; checked in `forward_request`.
     pub flood: FloodLimiter,
+    /// What the peer's `DORMANT` made of this connection on a relay.
+    pub doorbell: Doorbell,
+    /// UDP port and weight from the peer's `ACK`. Kept because a
+    /// doorbell is activated long after the `ACK`, on `AWAKE`.
+    pub peer_ack: Option<(u16, i32)>,
+}
+
+/// Relay side of a meta connection whose peer sent `DORMANT`
+/// (`docs/design/ondemand.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Doorbell {
+    #[default]
+    No,
+    /// Asked before its `ACK` and refused. Not active: the peer sleeps
+    /// and wants no edge. `AWAKE` makes it a normal connection.
+    Refused,
+    /// We hold it: not active, not pinged, kept alive by the kernel.
+    Held,
 }
 
 /// Events from one `feed()`. Order matters: an `ADD_EDGE` before a
@@ -354,6 +372,8 @@ impl Connection {
             sptps_kex: tinc_sptps::SptpsKex::default(),
             log_level: None,
             flood: FloodLimiter::new(),
+            doorbell: Doorbell::No,
+            peer_ack: None,
         }
     }
 
@@ -421,7 +441,7 @@ impl Connection {
 
     /// `dump connections` status word, bit-compatible with C tinc's
     /// packed `connection_status_t`: 0=pinged, 1=active, 2=connecting,
-    /// 9=control, 10=pcap, 11=log.
+    /// 9=control, 10=pcap, 11=log. tincr adds 20=held doorbell.
     #[must_use]
     pub(crate) const fn status_value(&self) -> u32 {
         let mut v = 0u32;
@@ -443,6 +463,9 @@ impl Connection {
         }
         if self.pcap {
             v |= 1 << 10;
+        }
+        if matches!(self.doorbell, Doorbell::Held) {
+            v |= 1 << 20;
         }
         v
     }

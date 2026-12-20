@@ -35,7 +35,9 @@ impl Daemon {
         // preloaded; gossip finds it, return). UNAUTHORIZED falls
         // through. Without strictsubnets: belt-and-braces over
         // seen_request (saves lookup_or_add + script run).
-        if self.subnets.contains(&subnet, &owner_name) {
+        // For ourselves that includes a stand-in in its wire form: our
+        // own announcement comes back with every new connection.
+        if self.subnets.announced_by(&subnet, &owner_name, &self.name) {
             return Ok(false);
         }
 
@@ -110,6 +112,7 @@ impl Daemon {
         // returned at the unauthorized-subnet gate above, so this
         // path always forwards.
         let mut nw = self.forward_request(from_conn, body);
+        nw |= self.doorbell_subnet_added(&owner_name, subnet);
 
         // The host roamed to the claimant: hand our lease over at once.
         if let Subnet::Mac { addr, .. } = subnet
@@ -163,7 +166,7 @@ impl Daemon {
         // pointing at us.
         if owner == self.myself {
             // Don't lie about subnets we never owned.
-            if !self.subnets.contains(&subnet, &self.name) {
+            if !self.subnets.announced_by(&subnet, &self.name, &self.name) {
                 log::warn!(target: "tincd::proto",
                            "Got DEL_SUBNET from {conn_name} for ourself ({subnet}) \
                             which does not appear in our subnet tree");
@@ -219,6 +222,6 @@ impl Daemon {
             self.mac_table.remove(&addr);
         }
 
-        Ok(nw)
+        Ok(nw | self.doorbell_subnet_removed(&owner_name, &subnet))
     }
 }

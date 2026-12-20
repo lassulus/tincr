@@ -23,9 +23,19 @@ to has an Ed25519 key (`tinc generate-ed25519-keys` on the C side)
 and that the corresponding `Ed25519PublicKey` line is present in its
 host file here.
 
-All tincr protocol extensions are encoded as optional trailing
-fields that C tinc's parser ignores, or happen entirely out of band,
-so a C node in the mesh is simply oblivious to them.
+A C node in the mesh ignores every tincr protocol extension. They are
+optional trailing fields, happen out of band, or are only sent between
+tincr nodes, like the doorbell (below).
+
+### Assigned beyond C tinc
+
+These clash if upstream ever assigns them.
+
+| What              | Value                        | Meaning                                               |
+| ----------------- | ---------------------------- | ----------------------------------------------------- |
+| `ACK` option bit  | `0x00800000`                 | Holds doorbells of sleeping `OnDemand` nodes. Set by tincr nodes in router mode that forward packets and are not `OnDemand` themselves. C keeps it on the edge it gossips and ignores it otherwise. |
+| Request numbers   | 66, 67, 68                   | `DORMANT`, `WAKE`, `AWAKE`. `DORMANT` is sent only to peers with the bit, `WAKE` only to its sender. C's `LAST` is 24, the punch `REQ_KEY` sub-types use 64 and 65. |
+| Connection status | bit 20 of `dump connections` | The connection is a held doorbell.                    |
 
 ## Dropped
 
@@ -45,6 +55,12 @@ These have no equivalent in C tinc. All are off-mesh or
 backwards-compatible on the wire. A C node simply doesn't
 participate.
 
+- **Doorbell relay.** A tincr node in router mode can hold a dormant
+  meta connection for a sleeping `OnDemand` node, stand in for its
+  subnets at weight + 1000, hold directed unicast for it and wake it.
+  See [design/ondemand.md](design/ondemand.md). C nodes are never asked
+  to hold a doorbell. They route to the stand-in like to any other
+  subnet owner.
 - **IPv6 firewall pinhole.** Port mapping speaks PCP in addition to
   UPnP-IGD, and uses it over IPv6 to open inbound through consumer
   router firewalls. That way a node with only a global v6 address

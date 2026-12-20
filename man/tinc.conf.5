@@ -267,6 +267,23 @@ While asleep it refuses incoming meta connections, and traffic from
 other nodes towards it does not wake it.
 Only the systemd watchdog, if enabled, keeps running.
 .Pp
+A router-mode node without
+.Va OnDemand
+or
+.Va Forwarding Li = off
+can hold the doorbell of a sleeping node: a dormant meta connection
+over which it wakes the sleeper when a unicast packet for it arrives.
+While it holds one, it announces the sleeper's subnets as its own at
+weight + 1000, as
+.Ic tinc dump subnets
+shows, and the kernel probes the connection with TCP keepalive.
+A connection through
+.Va Proxy
+= exec cannot be probed and is refused as a doorbell.
+This version of
+.Nm tincd
+does not ask for a doorbell itself.
+.Pp
 .Va OnDemand
 needs router mode on a TUN device.
 It is an error together with

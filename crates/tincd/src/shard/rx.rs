@@ -440,6 +440,23 @@ mod tests {
         (snap, bob, inkey)
     }
 
+    /// A stand-in for a sleeper is not our own subnet: the fast path
+    /// would write the packet to our device instead of ringing.
+    #[test]
+    fn dst_memo_does_not_take_held_for_as_local() {
+        let (mut snap, _, _) = fixture();
+        let mut st = SubnetTree::new();
+        st.add("10.0.0.0/24".parse().unwrap(), "alice".into());
+        st.hold("10.0.0.7/32".parse().unwrap(), "carol");
+        st.hold("fd00::7/128".parse().unwrap(), "carol");
+        snap.subnets = Arc::new(st);
+        let mut memo = RxDstMemo::default();
+        assert!(memo.probe_v4([10, 0, 0, 1], &snap));
+        assert!(!memo.probe_v4([10, 0, 0, 7], &snap));
+        let v6: Ipv6Addr = "fd00::7".parse().unwrap();
+        assert!(!memo.probe_v6(v6.octets(), &snap));
+    }
+
     /// THE positive test (lesson from F8). Full roundtrip: encrypt
     /// a body via `ChaPoly::seal_into` (the seal-side primitive
     /// `seal_super` uses), build the wire packet, probe + open,

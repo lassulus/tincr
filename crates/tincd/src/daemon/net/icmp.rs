@@ -66,8 +66,7 @@ impl Daemon {
             return false;
         };
         log::debug!(target: "tincd::net",
-                    "route: ARP reply for {target} (owner {})",
-                    owner.node().unwrap_or("(broadcast)"));
+                    "route: ARP reply for {target} (owner {owner})");
         if let Err(e) = self.device.reply(&reply) {
             log::debug!(target: "tincd::net",
                         "Error writing ARP reply to device: {e}");
@@ -121,8 +120,7 @@ impl Daemon {
             return;
         }
         log::debug!(target: "tincd::net",
-                    "route: NDP advert for {target} (owner {})",
-                    owner.node().unwrap_or("(broadcast)"));
+                    "route: NDP advert for {target} (owner {owner})");
         if let Err(e) = self.device.reply(&reply) {
             log::debug!(target: "tincd::net",
                         "Error writing NDP advert to device: {e}");

@@ -11,6 +11,7 @@ mod fd_tunnel;
 mod basic;
 mod data_path;
 mod dns;
+mod doorbell;
 mod proxy;
 mod purge;
 mod reload;

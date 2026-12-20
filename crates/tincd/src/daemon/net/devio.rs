@@ -12,7 +12,7 @@ use tinc_proto::Subnet;
 use super::helpers;
 use crate::dns::DnsConfig;
 use crate::packet::{ETH_P_IP, ETH_P_IPV6, ethertype};
-use crate::subnet_tree::SubnetTree;
+use crate::subnet_tree::{Owner, SubnetTree};
 
 pub(crate) struct DeviceIo {
     dev: Box<dyn Device>,
@@ -113,8 +113,9 @@ impl DeviceIo {
 /// Whether a router-mode frame has a directed unicast destination. Not
 /// multicast, not a broadcast address, not IPv6 link-local and not the
 /// local DNS stub: on a real mesh that traffic (SSDP, MLD, discovery
-/// beacons) is constant and would keep the node awake forever.
-fn directed(
+/// beacons) is constant and would keep the node awake forever. A relay
+/// asks the same before it rings a sleeper.
+pub(crate) fn directed(
     data: &[u8],
     subnets: &SubnetTree,
     dns4: Option<Ipv4Addr>,
@@ -130,7 +131,7 @@ fn directed(
             a < 224
                 && Some(dst) != dns4
                 && !subnets.lookup_ipv4(dst, |_| true).is_some_and(|(s, owner)| {
-                    owner.node().is_none()
+                    *owner == Owner::Broadcast
                         || matches!(*s, Subnet::V4 { addr, prefix, .. }
                             if prefix <= 30 && dst.to_bits() == addr.to_bits() | (u32::MAX >> prefix))
                 })
@@ -145,7 +146,7 @@ fn directed(
                 && Some(dst) != dns6
                 && subnets
                     .lookup_ipv6(&dst, |_| true)
-                    .is_none_or(|(_, owner)| owner.node().is_some())
+                    .is_none_or(|(_, owner)| *owner != Owner::Broadcast)
         }
         _ => false,
     }

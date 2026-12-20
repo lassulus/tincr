@@ -56,6 +56,15 @@ pub enum Request {
     UdpInfo = 22,
     /// 1.1 only.
     MtuInfo = 23,
+    /// tincr only: sleeper → relay, "hold this connection as my doorbell
+    /// while I sleep" (`docs/PROTOCOL.md`). 66..68 leave a gap above C's
+    /// `LAST = 24`, like the punch sub-types.
+    Dormant = 66,
+    /// tincr only: relay → sleeper, "someone sent you a packet".
+    Wake = 67,
+    /// tincr only: sleeper → relay, "awake": the doorbell turns back into
+    /// a normal meta connection without a new handshake.
+    Awake = 68,
 }
 
 impl Request {
@@ -90,6 +99,9 @@ impl Request {
             21 => Self::SptpsPacket,
             22 => Self::UdpInfo,
             23 => Self::MtuInfo,
+            66 => Self::Dormant,
+            67 => Self::Wake,
+            68 => Self::Awake,
             _ => return None,
         })
     }

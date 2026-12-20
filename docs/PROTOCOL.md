@@ -253,12 +253,31 @@ the entire extension mechanism. tincr uses it in three places —
   measure;
 
 — and a C tinc node parses the part it understands and ignores the
-rest. No version negotiation, no capability bits, no flag day.
+rest. No version negotiation and no flag day.
 
 A separate `ID`-line form, with a hash in place of the name, drives
 the invitation protocol: a fresh node connects with an invite cookie
 instead of an identity, and the server provisions it with a name,
 keys, and starter host files over the same SPTPS channel.
+
+### Doorbell
+
+A node that holds doorbells for sleeping `OnDemand` nodes sets option
+bit `0x00800000` in its `ACK`, and a sleeper sends `DORMANT` only to
+such a node. The bit stays on a connection and its edge only when both
+ends set it, because C tinc copies a peer's options into its own edge.
+
+| Message               | Direction       | Purpose                                              |
+| --------------------- | --------------- | ---------------------------------------------------- |
+| `DORMANT [SECS]` (66) | sleeper → relay | Keep this connection as my doorbell and probe it every `SECS` seconds (60 to 3600, default 540). Sent on an active connection, or right before the `ACK` of a new one. |
+| `DORMANT 0 SECS`      | relay → sleeper | Held, with the interval the relay set.               |
+| `DORMANT 1`           | relay → sleeper | Refused.                                             |
+| `WAKE` (67)           | relay → sleeper | A packet for you is waiting. Repeated every 3 s. After 10 s without `AWAKE` the relay closes the connection. |
+| `AWAKE` (68)          | sleeper → relay | This is an ordinary meta connection again.           |
+
+While it holds a doorbell, the relay announces the sleeper's subnets as
+its own at weight + 1000. See
+[`design/ondemand.md`](design/ondemand.md).
 
 ## Data framing
 

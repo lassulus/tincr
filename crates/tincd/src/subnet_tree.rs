@@ -31,6 +31,7 @@
 
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
+use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use tinc_proto::Subnet;
@@ -47,33 +48,78 @@ pub(crate) fn is_multicast_subnet(subnet: &Subnet) -> bool {
     }
 }
 
+/// How much worse than the sleeper's own entry its stand-in ranks, in
+/// the tree and on the wire. The sleeper's own entry therefore wins as
+/// soon as the sleeper is reachable again.
+const STAND_IN_WEIGHT: i32 = 1000;
+
 /// Who the packets of an entry go to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Owner {
     /// Ownerless: flooded to every reachable peer.
     Broadcast,
     Node(String),
+    /// We hold the doorbell of this sleeping node and take its packets
+    /// until it wakes (`docs/design/ondemand.md`). Only ever in our own
+    /// tree: peers see it as our subnet, [`stand_in`].
+    HeldFor(String),
 }
 
 impl Owner {
-    /// The owning node, if a node owns the entry.
+    /// The owning node, if the entry is a node's own subnet.
     #[must_use]
     pub(crate) fn node(&self) -> Option<&str> {
         match self {
-            Self::Broadcast => None,
             Self::Node(name) => Some(name),
+            Self::Broadcast | Self::HeldFor(_) => None,
         }
     }
 
-    /// Broadcast sorts before every node, as C tinc's ownerless entries
-    /// do. Not derived: the variant order must not decide routing.
-    fn cmp_tiebreak(&self, other: &Self) -> Ordering {
-        match (self, other) {
-            (Self::Broadcast, Self::Broadcast) => Ordering::Equal,
-            (Self::Broadcast, Self::Node(_)) => Ordering::Less,
-            (Self::Node(_), Self::Broadcast) => Ordering::Greater,
-            (Self::Node(a), Self::Node(b)) => a.cmp(b),
+    /// Weight and owner levels of the routing order. Not derived: the
+    /// variant order must not decide routing. A stand-in keeps the
+    /// sleeper's weight and ranks [`STAND_IN_WEIGHT`] worse. On a tie
+    /// broadcast is first, as C tinc's ownerless entries, then our own
+    /// stand-in: another relay's stand-in for the same sleeper is a node
+    /// entry of the same rank, and if that won on both relays they would
+    /// forward to each other and neither would ring.
+    fn rank(&self, weight: i32) -> (i64, u8, &str) {
+        let weight = i64::from(weight);
+        match self {
+            Self::Broadcast => (weight, 0, ""),
+            Self::HeldFor(name) => (weight + i64::from(STAND_IN_WEIGHT), 1, name),
+            Self::Node(name) => (weight, 2, name),
         }
+    }
+}
+
+impl fmt::Display for Owner {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Broadcast => f.write_str("(broadcast)"),
+            Self::Node(name) => f.write_str(name),
+            Self::HeldFor(name) => write!(f, "{name} (asleep)"),
+        }
+    }
+}
+
+/// What a `HeldFor` entry for `subnet` is announced as: our subnet,
+/// [`STAND_IN_WEIGHT`] worse. `None` where there is no stand-in: a MAC
+/// address, or a weight that would saturate and could not be mapped back.
+#[must_use]
+pub(crate) fn stand_in(subnet: &Subnet) -> Option<Subnet> {
+    let weight = subnet.weight().checked_add(STAND_IN_WEIGHT)?;
+    match *subnet {
+        Subnet::V4 { addr, prefix, .. } => Some(Subnet::V4 {
+            addr,
+            prefix,
+            weight,
+        }),
+        Subnet::V6 { addr, prefix, .. } => Some(Subnet::V6 {
+            addr,
+            prefix,
+            weight,
+        }),
+        Subnet::Mac { .. } => None,
     }
 }
 
@@ -107,9 +153,9 @@ struct MacKey {
     owner: Owner,
 }
 
-// Ord impls define the routing order (see module doc). Ownerless
-// (broadcast) entries sort before owned ones at the owner tiebreak,
-// which matches C tinc's ordering.
+// Ord impls define the routing order (see module doc). The weight and
+// owner levels are `Owner::rank`: ownerless (broadcast) entries
+// sort before owned ones, which matches C tinc's ordering.
 
 impl Ord for Ipv4Key {
     /// Four-level tiebreak:
@@ -140,8 +186,7 @@ impl Ord for Ipv4Key {
         pa.cmp(&pb)
             .reverse() // longest prefix first
             .then_with(|| a.cmp(&b))
-            .then_with(|| wa.cmp(&wb))
-            .then_with(|| self.owner.cmp_tiebreak(&other.owner))
+            .then_with(|| self.owner.rank(wa).cmp(&other.owner.rank(wb)))
     }
 }
 impl PartialOrd for Ipv4Key {
@@ -173,8 +218,7 @@ impl Ord for Ipv6Key {
         pa.cmp(&pb)
             .reverse()
             .then_with(|| a.cmp(&b))
-            .then_with(|| wa.cmp(&wb))
-            .then_with(|| self.owner.cmp_tiebreak(&other.owner))
+            .then_with(|| self.owner.rank(wa).cmp(&other.owner.rank(wb)))
     }
 }
 impl PartialOrd for Ipv6Key {
@@ -205,8 +249,7 @@ impl Ord for MacKey {
         };
 
         a.cmp(&b)
-            .then_with(|| wa.cmp(&wb))
-            .then_with(|| self.owner.cmp_tiebreak(&other.owner))
+            .then_with(|| self.owner.rank(wa).cmp(&other.owner.rank(wb)))
     }
 }
 impl PartialOrd for MacKey {
@@ -257,23 +300,35 @@ impl SubnetTree {
         Self::default()
     }
 
-    /// Add an owned subnet, dispatching on the `Subnet` variant to the
-    /// right tree.
-    ///
-    /// Idempotent — re-adding the same `(subnet, owner)` is a no-op.
-    pub(crate) fn add(&mut self, subnet: Subnet, owner: String) {
-        let owner = Owner::Node(owner);
+    fn insert(&mut self, subnet: Subnet, owner: Owner) -> bool {
         match subnet {
-            Subnet::V4 { .. } => {
-                self.ipv4.insert(Ipv4Key { subnet, owner });
-            }
-            Subnet::V6 { .. } => {
-                self.ipv6.insert(Ipv6Key { subnet, owner });
-            }
-            Subnet::Mac { .. } => {
-                self.mac.insert(MacKey { subnet, owner });
-            }
+            Subnet::V4 { .. } => self.ipv4.insert(Ipv4Key { subnet, owner }),
+            Subnet::V6 { .. } => self.ipv6.insert(Ipv6Key { subnet, owner }),
+            Subnet::Mac { .. } => self.mac.insert(MacKey { subnet, owner }),
         }
+    }
+
+    // The lookup key owns its `String`. `BTreeSet` wants `K: Borrow<Q>`
+    // and the key is a struct. Changes are rare, the allocation is cheap.
+    fn remove(&mut self, subnet: Subnet, owner: Owner) -> bool {
+        match subnet {
+            Subnet::V4 { .. } => self.ipv4.remove(&Ipv4Key { subnet, owner }),
+            Subnet::V6 { .. } => self.ipv6.remove(&Ipv6Key { subnet, owner }),
+            Subnet::Mac { .. } => self.mac.remove(&MacKey { subnet, owner }),
+        }
+    }
+
+    fn entries(&self) -> impl Iterator<Item = (&Subnet, &Owner)> {
+        self.mac
+            .iter()
+            .map(|k| (&k.subnet, &k.owner))
+            .chain(self.ipv4.iter().map(|k| (&k.subnet, &k.owner)))
+            .chain(self.ipv6.iter().map(|k| (&k.subnet, &k.owner)))
+    }
+
+    /// Add a node's subnet. Idempotent.
+    pub(crate) fn add(&mut self, subnet: Subnet, owner: String) {
+        self.insert(subnet, Owner::Node(owner));
     }
 
     /// Add an ownerless (broadcast) subnet. Ownerless subnets divert
@@ -282,58 +337,19 @@ impl SubnetTree {
     /// IPv6 multicast `ff00::/8`) plus any `BroadcastSubnet` config
     /// entries.
     pub(crate) fn add_broadcast(&mut self, subnet: Subnet) {
-        match subnet {
-            Subnet::V4 { .. } => {
-                self.ipv4.insert(Ipv4Key {
-                    subnet,
-                    owner: Owner::Broadcast,
-                });
-            }
-            Subnet::V6 { .. } => {
-                self.ipv6.insert(Ipv6Key {
-                    subnet,
-                    owner: Owner::Broadcast,
-                });
-            }
-            Subnet::Mac { .. } => {
-                self.mac.insert(MacKey {
-                    subnet,
-                    owner: Owner::Broadcast,
-                });
-            }
-        }
+        self.insert(subnet, Owner::Broadcast);
     }
 
     /// `subnet_del`. Returns `true` if the entry was present.
     /// `splay_delete` is void; we expose the bool because `del_subnet_h` (the
     /// protocol handler) wants to log "got DEL for unknown subnet".
     pub(crate) fn del(&mut self, subnet: &Subnet, owner: &str) -> bool {
-        // Allocates a `String` for the lookup key. `BTreeSet::remove`
-        // takes `&Q where K: Borrow<Q>` but our key is a struct, not
-        // a tuple — implementing `Borrow` for a `(Subnet, &str)`
-        // newtype is more ceremony than the alloc costs. DEL is
-        // rare (only on node death / reconfig).
-        let owner = Owner::Node(owner.to_owned());
-        match *subnet {
-            Subnet::V4 { .. } => self.ipv4.remove(&Ipv4Key {
-                subnet: *subnet,
-                owner,
-            }),
-            Subnet::V6 { .. } => self.ipv6.remove(&Ipv6Key {
-                subnet: *subnet,
-                owner,
-            }),
-            Subnet::Mac { .. } => self.mac.remove(&MacKey {
-                subnet: *subnet,
-                owner,
-            }),
-        }
+        self.remove(*subnet, Owner::Node(owner.to_owned()))
     }
 
     /// Exact-match lookup (prefix match is `lookup_ipv4`/`lookup_ipv6`). Used by
     /// `add_subnet_h`'s strictsubnets lookup-first check: a gossiped subnet already
     /// preloaded from hosts/ passes silently; only unlisted ones hit the gate.
-    /// Allocates the key `String`; `ADD_SUBNET` is rare.
     #[must_use]
     pub(crate) fn contains(&self, subnet: &Subnet, owner: &str) -> bool {
         let owner = Owner::Node(owner.to_owned());
@@ -353,11 +369,52 @@ impl SubnetTree {
         }
     }
 
+    /// Stand in for `subnet` of the sleeping node `sleeper`. Returns the
+    /// wire form if it has to be announced now: no other sleeper holds
+    /// the same prefix and weight yet.
+    pub(crate) fn hold(&mut self, subnet: Subnet, sleeper: &str) -> Option<Subnet> {
+        let wire = stand_in(&subnet)?;
+        let first = !self.stands_in(&wire);
+        let new = self.insert(subnet, Owner::HeldFor(sleeper.to_owned()));
+        (new && first).then_some(wire)
+    }
+
+    /// Undo [`Self::hold`]. Returns the wire form if it has to be
+    /// withdrawn now: this was the last sleeper holding it.
+    pub(crate) fn release(&mut self, subnet: &Subnet, sleeper: &str) -> Option<Subnet> {
+        let wire = stand_in(subnet)?;
+        let gone = self.remove(*subnet, Owner::HeldFor(sleeper.to_owned()));
+        (gone && !self.stands_in(&wire)).then_some(wire)
+    }
+
+    /// The subnets we stand in for on behalf of `sleeper`, at its weights.
+    #[must_use]
+    pub(crate) fn held_for(&self, sleeper: &str) -> Vec<Subnet> {
+        self.entries()
+            .filter(|(_, o)| matches!(o, Owner::HeldFor(name) if name == sleeper))
+            .map(|(s, _)| *s)
+            .collect()
+    }
+
+    fn stands_in(&self, wire: &Subnet) -> bool {
+        self.entries()
+            .any(|(s, o)| matches!(o, Owner::HeldFor(_)) && stand_in(s) == Some(*wire))
+    }
+
+    /// Whether we tell peers that `owner` has `subnet`. For `myself` that
+    /// includes the wire form of a stand-in, so gossip echoing our own
+    /// announcement finds it.
+    #[must_use]
+    pub(crate) fn announced_by(&self, subnet: &Subnet, owner: &str, myself: &str) -> bool {
+        self.contains(subnet, owner) || (owner == myself && self.stands_in(subnet))
+    }
+
     /// IPv4 longest-prefix lookup: linear scan in tree order, which sorts longer
     /// prefixes first, so the first mask hit is the LPM. The scan continues past
     /// hits whose owner `is_reachable` rejects, so an offline /24 falls back to
     /// someone's /16. With no reachable owner the last hit is still returned so the
-    /// caller can name it in the log.
+    /// caller can name it in the log. Only nodes are asked: a broadcast entry
+    /// and a stand-in always end the scan.
     pub(crate) fn lookup_ipv4(
         &self,
         addr: Ipv4Addr,
@@ -375,8 +432,6 @@ impl SubnetTree {
         for k in &self.ipv4 {
             if k.subnet.matches(&q, true) {
                 last_hit = Some((&k.subnet, &k.owner));
-                // Ownerless (broadcast) is always "reachable" — it goes
-                // to all reachable peers via route_broadcast.
                 if k.owner.node().is_none_or(&mut is_reachable) {
                     break;
                 }
@@ -400,7 +455,6 @@ impl SubnetTree {
         for k in &self.ipv6 {
             if k.subnet.matches(&q, true) {
                 last_hit = Some((&k.subnet, &k.owner));
-                // Ownerless is always "reachable".
                 if k.owner.node().is_none_or(&mut is_reachable) {
                     break;
                 }
@@ -419,20 +473,30 @@ impl SubnetTree {
         }
     }
 
-    /// Iterate all owned subnets in C tinc's dump/gossip order:
-    /// MAC first, then v4 (descending prefix), then v6. Matching this
-    /// order keeps dump output diffable against C tincd.
-    ///
-    /// SKIPS ownerless (broadcast) subnets so they're never gossiped,
-    /// same as C tinc. (Cosmetic fallout: `dump_subnets` won't print
-    /// `(broadcast)` rows. Separate fix if anyone cares.)
+    /// Iterate the subnets nodes own, in C tinc's dump/gossip order:
+    /// MAC first, then v4 (descending prefix), then v6. Ownerless
+    /// (broadcast) entries and stand-ins are skipped: neither is a
+    /// node's subnet.
     pub(crate) fn iter(&self) -> impl Iterator<Item = (&Subnet, &str)> {
-        self.mac
-            .iter()
-            .map(|k| (&k.subnet, &k.owner))
-            .chain(self.ipv4.iter().map(|k| (&k.subnet, &k.owner)))
-            .chain(self.ipv6.iter().map(|k| (&k.subnet, &k.owner)))
-            .filter_map(|(s, o)| o.node().map(|o| (s, o)))
+        self.entries().filter_map(|(s, o)| o.node().map(|o| (s, o)))
+    }
+
+    /// What gossip and `dump subnets` show, in the same order: every
+    /// node's subnets, and each stand-in once as a subnet of `myself`.
+    pub(crate) fn iter_wire<'a>(
+        &'a self,
+        myself: &'a str,
+    ) -> impl Iterator<Item = (Subnet, &'a str)> {
+        // Stand-ins for one prefix and weight are neighbours in the tree.
+        let mut last = None;
+        self.entries().filter_map(move |(s, o)| match o {
+            Owner::Broadcast => None,
+            Owner::Node(name) => Some((*s, name.as_str())),
+            Owner::HeldFor(_) => {
+                let wire = stand_in(s)?;
+                (last.replace(wire) != Some(wire)).then_some((wire, myself))
+            }
+        })
     }
 
     /// All subnets owned by `name`, collected. Wrapper over `iter()` +
