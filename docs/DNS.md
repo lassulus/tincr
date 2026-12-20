@@ -1,135 +1,122 @@
 # In-mesh DNS
 
-With in-mesh DNS enabled, you can reach nodes by name:
-`ssh alice.mesh` instead of `ssh 10.21.0.7`. tincd answers
-`<node>.<suffix>` queries itself, using the node's `Subnet =`
-routes as the source of truth.
+With in-mesh DNS you reach nodes by name: `ssh alice.mesh` works where
+you would otherwise type `10.21.0.7`. tincd answers these lookups
+itself from the addresses each node announces.
 
-This is a tincr-only extension, but it needs no cooperation from
-the other side: the peer just routes packets, and the local daemon
-parses the query and replies. C tinc nodes in the mesh are
-unaffected.
+Only your own node needs tincr for this. The other nodes, including
+ones running the original tinc implementation, work as they are.
 
-## How it works
+## Enable it
 
-The stub never binds a socket. tincd already inspects every TUN
-ingress packet for routing. The DNS path is one extra match in code
-that is already hot:
-
-```
-TUN packet → dst == DNSAddress && dport == 53
-            ↓ yes
-        parse DNS query (RFC 1035 §4)
-            ↓
-        lookup in subnet tree → A/AAAA/PTR answer
-            ↓
-        synthesise reply, inject back into TUN
-```
-
-Because no socket is bound, there is no port-53 conflict with
-`systemd-resolved`'s `127.0.0.53`, no listener fd to carry through
-`drop_privs`, and no need for `CAP_NET_BIND_SERVICE`. The DNS
-address is just an IP that routes into the tinc TUN device. Pick
-one inside the mesh prefix and the kernel treats it as on-link as
-soon as the interface has an address.
-
-## Configuration
-
-Two `tinc.conf` keys, both required to enable the feature:
+Add to `tinc.conf`:
 
 ```
 DNSAddress = 10.21.0.53
 DNSSuffix  = mesh
 ```
 
-`DNSAddress` may appear up to twice, once for IPv4 and once for IPv6:
+- `DNSAddress` is the address your system sends lookups to. Pick a free
+  address inside the mesh prefix. For IPv6, add a second line such as
+  `DNSAddress = fd21::53`.
+- `DNSSuffix` is the domain the node names live under.
 
-```
-DNSAddress = 10.21.0.53
-DNSAddress = fd21::53
-```
+Then tell your system to use it, as described under
+[System setup](#system-setup).
 
-When the stub is enabled, tincd exports `DNS_ADDR`, `DNS_ADDR6`, and
-`DNS_SUFFIX` to `tinc-up`/`tinc-down` scripts so OS-side resolver
-hooks can pick them up.
+tincd answers only on `DNSAddress`, so it runs next to
+`systemd-resolved` or any other local resolver.
 
-## What gets answered
+## Which names resolve
 
-- **A / AAAA** for `<node>.<suffix>`. Returns every host-prefix
-  `Subnet=` the node advertises (every `/32` v4 or `/128` v6).
-  Multi-homed nodes get multiple records.
-- **PTR** for `*.in-addr.arpa` / `*.ip6.arpa`. The exact IP is
-  looked up in the subnet tree and the owning node's name is
-  returned. This makes `who`, `last`, and `journalctl` show node
-  names instead of raw IPs.
-- **NXDOMAIN** for everything else. There is no upstream
-  forwarding. If the OS resolver routes a non-mesh query here by
-  mistake, it gets NXDOMAIN and falls through.
+| Lookup | Answer |
+|---|---|
+| `alice.mesh` | Every single address (`/32` or `/128` `Subnet`) of node `alice`. |
+| An alias | `Alias = web` in `hosts/alice` makes `web.mesh` resolve to `alice`. An alias may contain dots: `printer.office.mesh`. |
+| Reverse lookup of a node address | The node's name, so `who`, `last` and `journalctl` show names. |
+| Any other name | "Not found", or the answer of a `DNSForward` resolver. |
 
-Network-level `Subnet =` routes (e.g. `10.0.0.0/24`, not host-
-prefix) are routes, not identities, and are not synthesised into
-A records. The node doesn't "have" address `10.0.0.0`.
+Names exist for single addresses only. A wider subnet such as
+`10.0.0.0/24` is a route.
 
-## OS integration
+## System setup
 
-The stub doesn't take over `/etc/resolv.conf`. Split-DNS is the
-operator's responsibility: point only `*.<suffix>` queries at the
-DNS address.
+Configure your resolver to send `mesh` lookups to `DNSAddress` and
+keep all other names where they go today. In `tinc-up` the values are
+available as `$DNS_ADDR`, `$DNS_ADDR6` and `$DNS_SUFFIX`.
 
-### systemd-resolved (manual)
+**systemd-resolved**, in `tinc-up`:
 
 ```sh
 resolvectl dns    "$INTERFACE" "$DNS_ADDR"
 resolvectl domain "$INTERFACE" "~$DNS_SUFFIX" "$DNS_SUFFIX"
 ```
 
-The `~` prefix means "routing-only domain": resolved sends only
-matching queries here. The bare suffix is also a search domain so
-`ssh alice` resolves without typing `.mesh`.
+The second line also makes the short form work: `ssh alice`.
+systemd-resolved sends reverse lookups to tincd for addresses in the
+subnet of the tinc interface. For other mesh ranges add a domain such
+as `"~21.10.in-addr.arpa"` to the second line.
 
-### systemd-resolved (NixOS)
+**NixOS:** the [NixOS module](NIXOS.md) sets this up for you.
 
-The [NixOS module](NIXOS.md) does the wiring declaratively via
-`systemd-networkd`'s `[Network] DNS=`/`Domains=` keys. No
-`tinc-up` hook is needed: networkd hands the per-link config to
-resolved when the interface comes up.
-
-### dnsmasq / unbound / NetworkManager
-
-Any resolver with per-zone forwarding works. Examples:
+**dnsmasq**, with the second line for reverse lookups in
+`10.21.0.0/16`:
 
 ```
-# dnsmasq
 server=/mesh/10.21.0.53
+server=/21.10.in-addr.arpa/10.21.0.53
 ```
 
+**unbound:**
+
 ```
-# unbound
 forward-zone:
   name: "mesh."
   forward-addr: 10.21.0.53
+forward-zone:
+  name: "21.10.in-addr.arpa."
+  forward-addr: 10.21.0.53
 ```
 
-NetworkManager: `dns=systemd-resolved` and let resolved handle it,
-or use the per-connection `ipv4.dns-search` / `ipv4.dns-priority`
-fields with a routing-only domain (`~mesh`).
+**NetworkManager:** set `dns=systemd-resolved` in
+`NetworkManager.conf` and use the `resolvectl` lines above.
 
-## Non-goals
+## Forwarding other names
 
-- **Not a recursive resolver.** No upstream forwarding, no caching
-  beyond what subnet-tree lookups already do.
-- **Not authoritative for other zones.** Only `<suffix>` and the
-  reverse zones for nodes' own subnets.
-- **Not DNSSEC-signed.** Answers are synthesised on the fly from
-  the daemon's runtime view of the graph. Signing would require key
-  management out of band of the mesh itself.
+On a desktop the resolver sends only `mesh` names to tincd and all
+other names to your normal DNS server. Android sends every lookup of
+the phone to the VPN's DNS server, also the one for `example.com`. On
+its own tincd answers those with "not found", and websites stop
+loading.
+
+`DNSForward` solves this. tincd still answers `mesh` names itself and
+passes every other lookup on to the resolver you name:
+
+```
+DNSForward = 192.0.2.53
+```
+
+Repeat the line for more resolvers. tincd asks all of them and uses
+the fastest answer. A resolver on another port is written as
+`192.0.2.53:5353` or `[2001:db8::53]:5353`. `tinc reload` applies a
+changed list.
+
+- **Pick a resolver outside the VPN.** Use the one of your Wi-Fi or
+  mobile network, or a public one. On Linux, make sure its address is
+  routed outside the tinc interface.
+- **Changing networks:** a VPN app can replace the resolvers while
+  tincd runs, for example when the phone moves from Wi-Fi to mobile
+  data.
+- **`OnDemand`:** a sleeping node answers lookups while it stays
+  asleep. The connection that follows a lookup wakes it.
+- **Android Private DNS:** leave it on "Automatic" (the default) or
+  "Off". With a provider hostname set, Android bypasses the VPN's DNS
+  server and `mesh` names may stop resolving.
 
 ## Limits
 
-- One `DNSSuffix` per network. Multiple suffixes would force a
-  query-time ambiguity check (`alice.foo` vs `alice.bar`).
-- Names are flat: `alice.mesh` works, `alice.dc1.mesh` does not.
-  Subnet ownership in tinc is per-node, not per-region.
-- No DNS message compression in replies (RFC 1035 §4.1.4
-  pointers). This is legal: the spec says a server *may* compress.
-
+- One `DNSSuffix` per network.
+- A node name is a single label. Only an alias may contain dots.
+- Forwarding uses UDP and asks the resolver for every lookup. An
+  answer too large for UDP fails.
+- Answers are unsigned.

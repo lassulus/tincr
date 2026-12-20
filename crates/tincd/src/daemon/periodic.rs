@@ -632,7 +632,20 @@ impl Daemon {
         self.settings = settings;
 
         if let Some(dns) = &mut self.dns {
-            dns.aliases = setup::load_aliases(&self.hosts);
+            (dns.aliases, dns.hosts) = setup::load_host_names(&self.hosts);
+            let forward: Vec<String> = config
+                .lookup("DNSForward")
+                .map(|e| e.get_str().to_owned())
+                .collect();
+            // A list set over the control socket outlives a reload
+            // that leaves the file's list alone.
+            if forward != self.dns_fwd.configured {
+                match dns.set_forward(&forward) {
+                    Ok(()) => self.dns_fwd.configured = forward,
+                    Err(bad) => log::error!(target: "tincd::dns",
+                        "DNSForward = {bad}: not an IP[:port] other than DNSAddress"),
+                }
+            }
         }
 
         // Operator may have run `tinc invite` since boot.

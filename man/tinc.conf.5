@@ -233,6 +233,13 @@ that answers
 from the subnet table.
 .It Va DNSSuffix Li = Ar DOMAIN Bq tincr extension
 Zone suffix for the stub resolver.
+.It Va DNSForward Li = Ar ADDRESS Ns Oo : Ns Ar PORT Oc Bq multiple, tincr extension
+Send lookups for names outside
+.Va DNSSuffix
+to this resolver.
+For systems without split DNS such as Android, where the stub resolver
+receives every lookup.
+With several resolvers the first answer is used.
 .It Va OnDemand Li = yes | no Pq no Bq tincr extension
 Sleep while the VPN is unused.
 A sleeping daemon has no meta connection and no running timer, so it

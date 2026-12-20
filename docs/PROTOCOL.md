@@ -309,3 +309,17 @@ wrapped as `SPTPS_PACKET` and relayed over the TCP meta-connection to
 the nexthop. **TcpFallback** has a session but no working UDP path
 yet; **DirectUDP** is the steady state. Any state returns to
 **NoSession** when the graph marks the node unreachable.
+
+## Control socket
+
+The control socket accepts the same requests as the original tinc
+implementation, each a line `18 <request> ...`. tincr adds two:
+
+| Request | Reply | Purpose |
+| ------- | ----- | ------- |
+| `18 16 <address>` | `18 16 <subnet> <owner>` rows, then `18 16` | The node the daemon routes `<address>` to. |
+| `18 17 [<server> ...]` | `18 17 <result>` | Replace the `DNSForward` list. An empty list turns forwarding off. A VPN front end sends the resolvers of the network underneath at start and on every network change. |
+
+`<result>` of request 17 is `0` when the list was replaced, `-1` when
+a server fails to parse as `IP[:port]` or is `DNSAddress` itself, and
+`-2` when the DNS stub is off. Both errors keep the old list.
