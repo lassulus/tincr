@@ -13,7 +13,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::event::{EventLoop, Ready, SelfPipe, TimerHandle, Timers};
+use crate::event::{BootTimer, EventLoop, Ready, SelfPipe, TimerHandle, Timers};
 use crate::graph::{EdgeId, Graph, NodeId, Route};
 use gossip::GraphDirty;
 use slotmap::SlotMap;
@@ -122,6 +122,8 @@ pub enum IoWhat {
     ShardPunt(u8),
     /// Socket of the `DNSForward` query with this upstream ID.
     DnsUpstream(u16),
+    /// A timer came due while the host was suspended.
+    BootTimer,
 }
 
 /// Timer dispatch tags.
@@ -386,13 +388,9 @@ pub struct Daemon {
     /// all unreachable destinations.
     pub(crate) icmp_ratelimit: icmp::IcmpRateLimit,
 
-    /// Laptop-suspend detector: if `now - this > 2 *
-    /// udp_discovery_timeout`, the daemon was asleep - force-close
-    /// every connection (the peers gave up on us; sending into stale
-    /// SPTPS contexts produces "failed signature" noise on the other
-    /// side). Updated each `on_ping_tick`.
-    /// `clock::boottime()` at the last sweep, for suspend detection.
-    pub(crate) last_periodic_run_time: Duration,
+    /// Ends the poll for a timer that came due while the host was
+    /// suspended: the poll timeout does not count that time.
+    pub(crate) boot_timer: Option<BootTimer>,
 
     /// Kernel-chosen interface name (`tun0`, `tinc0`). Captured at
     /// setup from `device.iface()` because the trait borrow blocks
@@ -815,6 +813,9 @@ impl Daemon {
                 .timers
                 .next_timeout()
                 .map(|d| d.max(Duration::from_millis(1)));
+            if let Some(boot) = &mut self.boot_timer {
+                boot.set(timeout.map(|d| self.timers.now() + d));
+            }
             if let Err(e) = self.ev.turn(timeout, &mut fired_io) {
                 log::error!(target: "tincd",
                             "Error while waiting for input: {e}");
@@ -894,6 +895,11 @@ impl Daemon {
                     }
                     IoWhat::DnsUpstream(i) => {
                         self.on_dns_upstream(i);
+                    }
+                    IoWhat::BootTimer => {
+                        if let Some(boot) = &mut self.boot_timer {
+                            boot.drain();
+                        }
                     }
                 }
             }

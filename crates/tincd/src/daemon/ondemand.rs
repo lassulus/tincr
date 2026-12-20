@@ -14,7 +14,6 @@ use std::time::{Duration, Instant};
 
 use super::net::devio::DeviceIo;
 use super::{ConnId, Daemon, TimerWhat};
-use crate::clock;
 use crate::event::{TimerHandle, Timers};
 use crate::graph::NodeId;
 use crate::outgoing::{OutOrigin, OutState, Outgoing, OutgoingId};
@@ -154,9 +153,6 @@ impl Daemon {
         od.woke_at = now;
         od.last_active = now;
         self.timers.resume();
-        // The ping sweep reads a long gap as host suspend and would
-        // close the conns we are about to open.
-        self.last_periodic_run_time = clock::boottime();
         let check = self.idle_check_interval();
         if let Some(od) = &self.ondemand {
             self.timers.set(&od.idle_timer, check);

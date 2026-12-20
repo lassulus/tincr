@@ -19,7 +19,7 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use super::gossip::GraphDirty;
-use crate::event::{EventLoop, Io, SelfPipe, TimerHandle, Timers};
+use crate::event::{BootTimer, EventLoop, Io, SelfPipe, TimerHandle, Timers};
 use crate::graph::Graph;
 use slotmap::SlotMap;
 use tinc_conf::HostDirs;
@@ -27,7 +27,6 @@ use tinc_crypto::sign::SigningKey;
 use tinc_device::{Device, DeviceArena, GroBucket};
 use tinc_proto::Subnet;
 
-use crate::clock;
 use crate::compress;
 use crate::control::{ControlSocket, generate_cookie, write_pidfile};
 use crate::dispatch::{ConnOptions, myself_options_from_config};
@@ -741,6 +740,14 @@ fn init_control(
     Ok((control, cookie))
 }
 
+fn register_boot_timer(ev: &mut EventLoop<IoWhat>) -> Option<BootTimer> {
+    let timer = BootTimer::new()?;
+    ev.add(timer.as_fd(), Io::Read, IoWhat::BootTimer)
+        .inspect_err(|e| log::warn!(target: "tincd", "timerfd: {e}"))
+        .ok()?;
+    Some(timer)
+}
+
 impl DataPlane {
     fn new(supports_super: bool) -> Self {
         Self {
@@ -983,10 +990,7 @@ impl Daemon {
             sleeptime: 10,
             started_at: timers.now(),
             icmp_ratelimit: icmp::IcmpRateLimit::new(),
-            // Seed with now: the first `on_ping_tick` (after
-            // `pingtimeout` seconds) sees a delta of `pingtimeout`,
-            // well under the `2*30` suspend-detect threshold.
-            last_periodic_run_time: clock::boottime(),
+            boot_timer: register_boot_timer(&mut ev),
             iface,
             script_worker: ScriptWorker::new(),
             overwrite_mac,

@@ -19,7 +19,7 @@ use crate::graph::{NodeId, Route};
 use crate::packet::len_u16;
 use crate::pmtu::PmtuAction;
 use crate::tunnel::{MTU, Via};
-use crate::{local_addr, pmtu};
+use crate::{clock, local_addr, pmtu};
 use rand_core::Rng;
 use tinc_crypto::os_rng;
 use tinc_proto::msg::MtuInfo;
@@ -126,11 +126,11 @@ impl Daemon {
             return false;
         }
 
-        // Fresh Instant::now() — RTT measurement needs sub-ms accuracy;
+        // Fresh clock read — RTT measurement needs sub-ms accuracy;
         // self.timers.now() is cached once per event-loop turn and can be
         // a full epoll batch stale (yielding rtt=0 when probe-send and an
         // unrelated reply land in the same batch).
-        let now = Instant::now();
+        let now = clock::now();
         let tunnel = self.dp.tunnels.entry(peer).or_default();
         let was_confirmed = tunnel.path.confirmed();
         let actions = tunnel.path.on_probe_reply(len, now);
@@ -445,7 +445,7 @@ impl Daemon {
         if p.udp_probe_due(now, Duration::from_secs(u64::from(interval))) {
             // Fresh clock only for a submitted probe's RTT stamp; the
             // cadence gate uses the cached loop clock.
-            let attempted_at = Instant::now();
+            let attempted_at = clock::now();
             let outcome = self.send_udp_probe(target, target_name, pmtu::MIN_PROBE_SIZE);
             nw |= outcome.needs_write;
             let mut sent = outcome.udp_sent;

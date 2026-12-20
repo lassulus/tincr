@@ -9,7 +9,6 @@ use super::{
 };
 use crate::underlay::UnderlayAddr;
 
-use crate::clock;
 use crate::conn::Doorbell;
 use crate::keys;
 use std::collections::BTreeSet;
@@ -54,18 +53,6 @@ impl Daemon {
     /// minute the host was asleep and peers dropped us, so close everything rather
     /// than talk into stale SPTPS contexts.
     fn on_conn_sweep_tick(&mut self, now: Instant) {
-        // Suspend detection. Saturating: a wall clock stepping back reads as zero.
-        let boot = clock::boottime();
-        let sleep_time = boot.saturating_sub(self.last_periodic_run_time);
-        let threshold = Duration::from_secs(u64::from(self.settings.udp_discovery_timeout) * 2);
-        let close_all_connections = sleep_time > threshold;
-        if close_all_connections {
-            log::error!(target: "tincd",
-                        "Awaking from dead after {} seconds of sleep",
-                        sleep_time.as_secs());
-        }
-        self.last_periodic_run_time = boot;
-
         let pingtimeout = Duration::from_secs(u64::from(self.settings.pingtimeout));
         let pinginterval = Duration::from_secs(u64::from(self.settings.pinginterval));
 
@@ -107,15 +94,6 @@ impl Daemon {
                 if stale > pingtimeout {
                     self.terminate(id);
                 }
-                continue;
-            }
-
-            if close_all_connections {
-                log::error!(target: "tincd",
-                            "Forcing connection close after sleep time {} ({})",
-                            conn.name, conn.hostname);
-                // terminate() keys DEL_EDGE on conn.active.
-                self.terminate(id);
                 continue;
             }
 

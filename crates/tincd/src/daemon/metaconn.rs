@@ -18,7 +18,7 @@ use crate::invitation_serve::InvitePhase;
 use crate::keys;
 use crate::socks::Reply;
 use crate::tunnel::{MTU, Via};
-use crate::{invitation_serve, socks};
+use crate::{clock, invitation_serve, socks};
 
 use crate::addrcache::AddressCache;
 use crate::dispatch::REQ_DISCONNECT;
@@ -39,7 +39,6 @@ use crate::scriptworker::Job;
 use crate::tcp_tunnel;
 use std::fs;
 use std::str;
-use std::time::Instant;
 use tinc_crypto::invite::Headers;
 use tinc_crypto::os_rng;
 use tinc_proto::Request;
@@ -635,7 +634,7 @@ impl Daemon {
                             // wakeup interval and under-reads RTT by
                             // exactly the latency of whichever OTHER
                             // conn's PONG woke epoll first.
-                            let now = Instant::now();
+                            let now = clock::now();
                             let conn = self.conn_mut(id);
                             conn.pinged = false;
                             if let Some(sent) = conn.last_ping_sent.take() {
