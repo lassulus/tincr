@@ -27,6 +27,8 @@ class DoorbellTest {
         assertEquals(Doorbell.Event.PARKED, Doorbell.event(parked))
         val none = "[INFO  tincd::ondemand] No doorbell, trying again in 5 s"
         assertEquals(Doorbell.Event.NO_DOORBELL, Doorbell.event(none))
+        val never = "[INFO  tincd::ondemand] No doorbell: no ConnectTo peer holds one"
+        assertEquals(Doorbell.Event.NO_DOORBELL, Doorbell.event(never))
         assertEquals(Doorbell.Event.READY, Doorbell.event("[INFO  tincd] Ready"))
         val asking = "[INFO  tincd::ondemand] Asking hub to hold our doorbell, keepalive 540 s"
         assertEquals(Doorbell.Event.ASKING, Doorbell.event(asking))

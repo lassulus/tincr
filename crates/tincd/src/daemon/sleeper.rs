@@ -104,9 +104,10 @@ impl Daemon {
             };
             let machine = &mut od.sleeper.machine;
             let searching = matches!(machine.state(), State::Racing { .. } | State::Asking { .. });
+            let hopeless = matches!(machine.state(), State::NoDoorbell { retry_at: None });
             let was = machine.doorbell().cloned();
             let actions = machine.step(&ctx, event);
-            self.sleeper_log(searching, was.as_ref());
+            self.sleeper_log(searching, hopeless, was.as_ref());
             for action in actions {
                 self.sleeper_act(action);
             }
@@ -115,7 +116,7 @@ impl Daemon {
         self.maybe_set_write_any();
     }
 
-    fn sleeper_log(&self, searching: bool, was: Option<&Bell<ConnId, String>>) {
+    fn sleeper_log(&self, searching: bool, hopeless: bool, was: Option<&Bell<ConnId, String>>) {
         let Some(od) = &self.ondemand else {
             return;
         };
@@ -132,15 +133,14 @@ impl Daemon {
             }
             return;
         }
-        // Only the first of several fruitless searches is news.
-        if let (true, State::NoDoorbell { retry_at }) = (searching, machine.state()) {
-            match retry_at {
-                Some(at) => log::info!(target: LOG_TARGET,
-                    "No doorbell, trying again in {} s",
-                    at.saturating_duration_since(self.timers.now()).as_secs()),
-                None => log::info!(target: LOG_TARGET,
-                    "No doorbell: no ConnectTo peer holds one"),
-            }
+        match machine.state() {
+            State::NoDoorbell { retry_at: Some(at) } if searching => log::info!(target: LOG_TARGET,
+                "No doorbell, trying again in {} s",
+                at.saturating_duration_since(self.timers.now()).as_secs()),
+            // Without a ConnectTo there is no search before this.
+            State::NoDoorbell { retry_at: None } if !hopeless => log::info!(target: LOG_TARGET,
+                "No doorbell: no ConnectTo peer holds one"),
+            _ => {}
         }
     }
 

@@ -27,7 +27,7 @@ object Doorbell {
         "going to sleep" in line -> Event.SLEEP
         " to hold our doorbell" in line -> Event.ASKING
         " holds our doorbell" in line -> Event.PARKED
-        "No doorbell, trying again" in line -> Event.NO_DOORBELL
+        "No doorbell" in line -> Event.NO_DOORBELL
         else -> null
     }
 
