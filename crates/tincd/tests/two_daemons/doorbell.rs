@@ -410,20 +410,16 @@ fn dormant_on_active_connection_and_interval() {
     assert_eq!(a.answer(), "66 0 3600");
     assert!(rig.held("alice"));
 
-    let edge = a.edge();
-    a.send(&["68", &edge]);
-    rig.relay.wait_for_peer("alice", true, 5 * SECOND);
-    assert!(!rig.held("alice"));
-    // Activated first, the stand-in withdrawn after.
+    // The relay stands in until alice's edge makes her reachable.
+    let withdrawn = |l: &String| l.starts_with("11 ") && l.ends_with(" relay 10.9.0.2#1010");
+    a.send(&["68"]);
     let gossip = rig.watcher.lines(Duration::from_millis(300));
-    let edge_at = gossip.iter().position(|l| l.contains(" relay alice "));
-    let del_at = gossip
-        .iter()
-        .position(|l| l.starts_with("11 ") && l.ends_with(" relay 10.9.0.2#1010"));
-    assert!(
-        edge_at.is_some() && edge_at < del_at,
-        "edge {edge_at:?}, withdrawal {del_at:?}: {gossip:?}"
-    );
+    assert!(!gossip.iter().any(withdrawn), "{gossip:?}");
+    assert!(!rig.held("alice"));
+    a.send(&[&a.edge()]);
+    rig.relay.wait_for_peer("alice", true, 5 * SECOND);
+    let gossip = rig.watcher.lines(Duration::from_millis(300));
+    assert!(gossip.iter().any(withdrawn), "{gossip:?}");
 }
 
 /// A node that is not a router, or does not forward, holds no doorbells
@@ -640,6 +636,28 @@ fn newer_connection_replaces_the_doorbell() {
     assert!(rig.stands_in("10.9.0.2#1010"));
     let gossip = rig.watcher.lines(Duration::from_millis(300));
     assert_eq!(gossip, Vec::<String>::new(), "stand-in flapped");
+}
+
+/// A normal connection closes the doorbell left on an older one and
+/// withdraws the stand-in.
+#[test]
+fn active_connection_ends_the_doorbell() {
+    let tmp = TmpGuard::new("doorbell", "superseded");
+    let alice = sleeper(&tmp, "alice", 0xA1, &["10.9.0.2/32"]);
+    let mut rig = rig(&tmp, &[&alice], &[], "");
+    let mut old = Peer::dial(&rig.relay, &alice);
+    old.ask("66");
+    assert_eq!(old.answer(), "66 0 540");
+    rig.watcher.expect_subnet("10", "relay", "10.9.0.2#1010");
+
+    let mut new = Peer::dial(&rig.relay, &alice);
+    new.activate();
+    rig.relay.wait_for_peer("alice", true, 5 * SECOND);
+    assert!(old.wait_closed(5 * SECOND), "doorbell stayed open");
+    rig.watcher.expect_subnet("11", "relay", "10.9.0.2#1010");
+    assert!(!rig.held("alice"));
+    assert!(has_active_peer(&rig.relay.ctl().dump(6), "alice"));
+    assert!(!new.wait_closed(Duration::from_millis(300)));
 }
 
 /// A sleeper that does not answer `WAKE` loses its doorbell 10 s after

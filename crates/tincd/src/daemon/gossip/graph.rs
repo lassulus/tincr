@@ -40,6 +40,7 @@ impl Daemon {
         let unix_now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
+        let mut reached = Vec::new();
         for t in transitions {
             let (Transition::BecameReachable { node, .. } | Transition::BecameUnreachable { node }) =
                 t;
@@ -96,6 +97,7 @@ impl Daemon {
                     }
                     // Always true (no legacy); set for dump.
                     self.dp.tunnels.entry(node).or_default().status.sptps = true;
+                    reached.push(name_owned);
                 }
                 Transition::BecameUnreachable { node } => {
                     let name = self
@@ -133,6 +135,10 @@ impl Daemon {
         // mutation that triggered this call (both call sites do the
         // mutation first, then `run_graph_and_log`).
         self.tx_snap_refresh_graph();
+        // Last: may close a connection, which runs the graph again.
+        for name in reached {
+            self.doorbell_reachable(&name);
+        }
     }
 
     /// Queue `host-down`, `hosts/NAME-down` and `subnet-down` for `node`.
