@@ -491,12 +491,7 @@ mod tests {
         assert_eq!(out, vec![What::Retry(1)]);
 
         t.resume();
-        let left = t.tick(&mut out);
-        assert!(
-            left.is_some_and(|d| d > Duration::from_millis(10)),
-            "{left:?}"
-        );
-        assert_eq!(out, vec![]);
+        assert_eq!(t.next_timeout(), Some(Duration::from_millis(20)));
         drop(ping);
         sleep(Duration::from_millis(25));
         t.tick(&mut out);
