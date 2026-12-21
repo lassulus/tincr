@@ -15,7 +15,7 @@ val robolectricJars by tasks.registering(Copy::class) {
 }
 
 android {
-    namespace = "io.thalheim.tincr"
+    namespace = "io.github.tincr"
     compileSdk = 35
     buildToolsVersion = "35.0.0" // must exist in the nix SDK (read-only)
 
