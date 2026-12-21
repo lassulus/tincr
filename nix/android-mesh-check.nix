@@ -39,7 +39,7 @@ runCommand "android-mesh-check"
     adb install ${app}/tincr.apk
     adb install ${app}/tincr-test.apk
     adb shell am instrument -w \
-      io.thalheim.tincr.test/androidx.test.runner.AndroidJUnitRunner \
+      io.github.tincr.test/androidx.test.runner.AndroidJUnitRunner \
       | tee instrument.log
     grep -q "OK (2 tests" instrument.log
 
