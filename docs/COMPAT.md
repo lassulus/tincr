@@ -36,6 +36,8 @@ These clash if upstream ever assigns them.
 | `ACK` option bit  | `0x00800000`                 | Holds doorbells of sleeping `OnDemand` nodes. Set by tincr nodes in router mode that forward packets and are not `OnDemand` themselves. C keeps it on the edge it gossips and ignores it otherwise. |
 | Request numbers   | 66, 67, 68                   | `DORMANT`, `WAKE`, `AWAKE`. `DORMANT` is sent only to peers with the bit, `WAKE` only to its sender. C's `LAST` is 24, the punch `REQ_KEY` sub-types use 64 and 65. |
 | Connection status | bit 20 of `dump connections` | The connection is a held doorbell.                    |
+| Control request   | 18                           | `REQ_KEEPALIVE`: check the doorbell now, answered `18 18 SECONDS` with the time until the next check, `-1` without `OnDemand`. C does not know the request and answers `18 -1`. |
+| `REQ_RETRY`       | optional argument            | Opaque id of the network the device is on now. C ignores it. |
 
 ## Dropped
 
@@ -55,12 +57,13 @@ These have no equivalent in C tinc. All are off-mesh or
 backwards-compatible on the wire. A C node simply doesn't
 participate.
 
-- **Doorbell relay.** A tincr node in router mode can hold a dormant
-  meta connection for a sleeping `OnDemand` node, stand in for its
-  subnets at weight + 1000, hold directed unicast for it and wake it.
-  See [design/ondemand.md](design/ondemand.md). C nodes are never asked
-  to hold a doorbell. They route to the stand-in like to any other
-  subnet owner.
+- **`OnDemand` and its doorbell.** A node with `OnDemand = yes` sleeps
+  while it is idle and keeps one dormant meta connection, its
+  doorbell. A tincr node in router mode holds it, stands in for the
+  sleeper's subnets at weight + 1000, holds directed unicast for it and
+  wakes it. See [design/ondemand.md](design/ondemand.md). C nodes are
+  never asked to hold a doorbell. They route to the stand-in like to
+  any other subnet owner.
 - **IPv6 firewall pinhole.** Port mapping speaks PCP in addition to
   UPnP-IGD, and uses it over IPv6 to open inbound through consumer
   router firewalls. That way a node with only a global v6 address

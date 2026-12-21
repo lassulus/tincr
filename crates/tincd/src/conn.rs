@@ -225,6 +225,9 @@ pub(crate) struct Connection {
     pub activated_at: Option<Instant>,
     /// Meta `PING` in flight.
     pub pinged: bool,
+    /// Reset, timed out or silent: the path forgot this connection.
+    /// Not set when either end or the local kernel closed it.
+    pub path_dead: bool,
     /// Send-time of the in-flight meta `PING`. `None` once `PONG`
     /// arrives. Separate from `last_ping_time` (that field is
     /// overloaded as a generic activity stamp).
@@ -314,7 +317,8 @@ pub(crate) enum FeedResult {
     Data,
     /// `EWOULDBLOCK` — spurious wakeup.
     WouldBlock,
-    /// EOF, error, or SPTPS decrypt fail.
+    Eof,
+    /// Error or SPTPS decrypt fail.
     Dead,
     /// SPTPS-mode events. Can be empty (partial record buffered).
     Sptps(Vec<SptpsEvent>),
@@ -353,6 +357,7 @@ impl Connection {
             counted_pending: false,
             activated_at: None,
             pinged: false,
+            path_dead: false,
             last_ping_sent: None,
             ping_rtt_ms: 0,
             srtt_ms: 0,
@@ -501,13 +506,14 @@ impl Connection {
                     log::info!(target: "tincd::conn",
                                "Connection closed by {}", self.name);
                 }
-                return FeedResult::Dead;
+                return FeedResult::Eof;
             }
             Ok(n) => n,
             Err(Errno::EWOULDBLOCK | Errno::EINTR) => {
                 return FeedResult::WouldBlock;
             }
             Err(e) => {
+                self.path_dead = matches!(e, Errno::ECONNRESET | Errno::ETIMEDOUT);
                 log::error!(target: "tincd::meta",
                             "Metadata socket read error for {}: {}",
                             self.name, io::Error::from(e));

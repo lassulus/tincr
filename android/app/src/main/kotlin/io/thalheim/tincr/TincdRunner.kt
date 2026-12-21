@@ -5,8 +5,13 @@ import android.util.Log
 import java.io.File
 import java.util.concurrent.TimeUnit
 
-// Runs libtincd.so from nativeLibraryDir against a config dir.
-class TincdRunner(context: Context, private val config: NetworkConfig) {
+// Runs libtincd.so from nativeLibraryDir against a config dir. `onLine`
+// sees every line tincd prints, on the reader thread.
+class TincdRunner(
+    context: Context,
+    private val config: NetworkConfig,
+    private val onLine: (String) -> Unit = {},
+) {
     private val binary = File(context.applicationInfo.nativeLibraryDir, "libtincd.so")
     private val confDir = config.dir
     private val log = DaemonLog(confDir)
@@ -28,6 +33,7 @@ class TincdRunner(context: Context, private val config: NetworkConfig) {
         process = p
         Thread {
             p.inputStream.bufferedReader().forEachLine {
+                onLine(it)
                 Log.i("tincd", it)
                 log.append(it)
             }

@@ -242,12 +242,17 @@ receives every lookup.
 With several resolvers the first answer is used.
 .It Va OnDemand Li = yes | no Pq no Bq tincr extension
 Sleep while the VPN is unused.
-A sleeping daemon keeps a single dormant meta connection, its doorbell,
-and one timer that checks it.
+A sleeping daemon keeps one dormant meta connection, its doorbell, at a
+peer that stays awake, and one timer that checks it.
+Besides that check it causes no wakeups and sends no packets.
 Meant for phones.
 .Pp
 A unicast packet from the device for the VPN wakes the daemon.
-It dials all
+So does the peer that holds the doorbell, when a unicast packet for
+this node arrives there.
+The doorbell then is the meta connection again, without a new
+handshake.
+Without a doorbell the daemon dials all
 .Va ConnectTo
 peers at once and keeps the first to complete the handshake, usually
 the closest one.
@@ -261,12 +266,26 @@ Data still goes directly over UDP wherever possible.
 .Pp
 After
 .Va IdleTimeout
-seconds without such traffic the daemon asks a
+seconds without such traffic the daemon asks a peer it is connected to
+to hold its doorbell, closes every other meta connection and sleeps.
+If none of them can, it dials its
 .Va ConnectTo
-peer to hold its doorbell, closes its other meta connections and sleeps.
-That peer keeps packets for the sleeping node and wakes it over the
-doorbell.
+peers for one, and while none takes it tries again after 5 seconds,
+then less and less often down to every 5 minutes.
+Only tincr nodes in router mode without
+.Va OnDemand
+hold doorbells.
+Without a doorbell, traffic from other nodes towards a sleeping node
+does not wake it.
 While asleep the daemon refuses incoming meta connections.
+Besides the doorbell's timers only the systemd watchdog, if enabled,
+keeps running.
+.Pp
+When the network changes,
+.Ic tinc retry
+makes a sleeping daemon look for a doorbell on the new network.
+The old one stays in use until a new one is held.
+The Android app does this by itself.
 .Pp
 A router-mode node without
 .Va OnDemand
@@ -294,6 +313,24 @@ is forced to 1.
 Combine it with
 .Va AutoConnect
 = no.
+.It Va DoorbellKeepalive Li = Ar SECONDS Bq tincr extension
+Seconds between the probes that keep the doorbell of this
+.Va OnDemand
+node open through NAT.
+The peer that holds the doorbell sends them and uses no less than 60
+and no more than 3600.
+This node checks the doorbell itself at 1.5 times the interval and
+looks for a new one when the check is not answered.
+.Pp
+Unset, the interval is learned for each network.
+It starts at 9 minutes, grows by half each time the doorbell passed
+three checks, up to 28 minutes, and shrinks when the first check at an
+interval finds the doorbell dead, down to 2 minutes.
+An interval that failed on a network is not tried there again.
+Set this where nothing tells the daemon about network changes and the
+energy matters: it takes such a change for a lost connection and ends
+up at a short interval.
+Read at startup only.
 .It Va IdleTimeout Li = Ar SECONDS Pq 300 Bq tincr extension
 Seconds without unicast traffic after which an
 .Va OnDemand
@@ -305,12 +342,6 @@ never count and never wake the daemon, so discovery chatter on the mesh
 cannot keep it awake.
 Broadcast includes the broadcast address of a known subnet and a
 .Va BroadcastSubnet .
-.It Va DoorbellKeepalive Li = Ar SECONDS Bq tincr extension
-How often the peer that holds the doorbell of an
-.Va OnDemand
-daemon probes it, between 60 and 3600.
-Unset, the daemon adapts the interval to the network, between 2 and 28
-minutes.
 .El
 .Ss Accepted but ignored
 The following server variables are recognised by the parser for

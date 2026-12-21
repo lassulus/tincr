@@ -428,10 +428,25 @@ fn control_retry() {
     let mut c = mkctl();
 
     let (r, nw) = handle_control(&mut c, b"18 10");
-    assert_eq!(r, DispatchResult::Retry);
+    assert_eq!(r, DispatchResult::Retry(None));
     // Daemon writes the `"18 10 0"` ack after `on_retry()` runs.
     assert!(!nw);
     assert!(c.outbuf.is_empty());
+
+    // The network id is opaque and bounded.
+    let (r, _) = handle_control(&mut c, b"18 10 wifi:42");
+    assert_eq!(r, DispatchResult::Retry(Some("wifi:42".into())));
+    let long = format!("18 10 {}", "x".repeat(100));
+    let (r, _) = handle_control(&mut c, long.as_bytes());
+    assert_eq!(r, DispatchResult::Retry(Some("x".repeat(64))));
+}
+
+#[test]
+fn control_keepalive() {
+    let mut c = mkctl();
+    let (r, nw) = handle_control(&mut c, b"18 18");
+    assert_eq!(r, DispatchResult::Keepalive);
+    assert!(!nw);
 }
 
 #[test]

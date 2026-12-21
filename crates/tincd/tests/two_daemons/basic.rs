@@ -133,6 +133,28 @@ fn ping_timeout_drops_frozen_peer_then_reconnects() {
     bob.wait_for_peer("alice", true, Duration::from_secs(10));
 }
 
+/// A pause shorter than the peer's ping patience costs no connection:
+/// timers count the pause, so each connection is judged by its own
+/// `PING`.
+#[test]
+fn short_freeze_keeps_connection() {
+    let tmp = tmp!("freeze");
+    let conf = "PingInterval = 60\nUDPDiscoveryKeepaliveInterval = 1\nUDPDiscoveryTimeout = 2\n";
+    let mut alice = Node::new(tmp.path(), "alice", 0xAA).with_conf(conf);
+    let mut bob = Node::new(tmp.path(), "bob", 0xBA).with_conf(conf);
+    alice.start_dialing(&mut bob);
+
+    alice.signal(Signal::SIGSTOP);
+    thread::sleep(Duration::from_secs(5));
+    alice.signal(Signal::SIGCONT);
+    thread::sleep(Duration::from_secs(2));
+
+    assert!(bob.has_active_peer("alice"));
+    let log = alice.stop();
+    assert!(!log.contains("Connection closed by"), "{log}");
+    assert!(!log.contains("connection close"), "{log}");
+}
+
 /// Scripts are `execve`d directly, hence the shebang. The socket
 /// appears before tinc-up runs, so poll for the marker.
 #[test]

@@ -10,18 +10,20 @@
 //! quietly returns empty on `EINTR` so the outer `while running` loop
 //! can re-check its flag after a signal.
 //!
-//! [`Timers`] caches `Instant::now()` once per [`tick`](Timers::tick)
+//! [`Timers`] caches `clock::now()` once per [`tick`](Timers::tick)
 //! and computes new deadlines against that cached instant rather than
 //! against a fresh clock read, so a timer that fires at `T` and
 //! re-arms with `+1s` always lands at `T + 1s` instead of drifting by
 //! the callback's runtime — rate-based timers rely on this.
 
+mod boot;
 mod io;
 mod timer;
 
 #[cfg(unix)]
 mod sig;
 
+pub(crate) use boot::BootTimer;
 pub(crate) use io::{EventLoop, Io, IoId, Ready};
 pub(crate) use timer::{TimerHandle, Timers};
 

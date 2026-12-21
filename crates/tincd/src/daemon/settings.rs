@@ -245,6 +245,8 @@ pub struct DaemonSettings {
     /// `IdleTimeout` seconds without data traffic before an
     /// `OnDemand` daemon goes back to sleep. Default 300.
     pub idle_timeout: u32,
+    /// `DoorbellKeepalive`. `None`: learned per network.
+    pub doorbell_keepalive: Option<u32>,
 
     /// `UPnP = yes|udponly|no`. When
     /// not `No`, spawns a background thread that asks the LAN gateway
@@ -320,6 +322,7 @@ impl DaemonSettings {
             "UDPRcvBuf/UDPSndBuf/FWMark/BindToInterface" => sockopts,
             "DeviceStandby" => device_standby,
             "OnDemand" => on_demand,
+            "DoorbellKeepalive" => doorbell_keepalive,
             "UPnP" => upnp,
             "UPnPDiscoverWait" => upnp_discover_wait,
             "UPnPRefreshPeriod" => upnp_refresh_period,
@@ -378,6 +381,7 @@ impl Default for DaemonSettings {
             device_standby: false,
             on_demand: false,
             idle_timeout: 300,
+            doorbell_keepalive: None,
             upnp: UpnpMode::No,
             upnp_discover_wait: 5,
             upnp_refresh_period: 60,
@@ -740,6 +744,9 @@ pub(crate) fn load_settings(config: &tinc_conf::Config) -> Result<DaemonSettings
 
     // OnDemand. Non-reloadable: the timers start suspended at setup.
     cfg_bool!(config, "OnDemand" => settings.on_demand);
+    cfg_int!(config, "DoorbellKeepalive", u32, |v| {
+        settings.doorbell_keepalive = Some(v.clamp(1, MAX_DURATION_SECS));
+    });
     if settings.on_demand {
         let clash = if settings.routing_mode != RoutingMode::Router {
             Some("requires Mode = router")

@@ -7,19 +7,24 @@ import java.io.File
 import java.io.InputStreamReader
 
 // Control-socket client: greeting `0 ^COOKIE 0` (two reply
-// lines), then `18 <req>` acked with `18 <req> <result>`.
+// lines), then `18 <req> [arg]` acked with `18 <req> <result>`.
 class TincCtl(private val dir: File) {
     companion object {
         const val REQ_STOP = 0
         const val REQ_DUMP_NODES = 3
         const val REQ_RETRY = 10
+        const val REQ_KEEPALIVE = 18
     }
 
     private fun cookie(): String? =
         File(dir, "tincd.pid").takeIf { it.isFile }
             ?.readText()?.split(Regex("\\s+"))?.getOrNull(1)
 
-    fun request(req: Int): Boolean = converse(req)?.let { it.lastOrNull()?.startsWith("18 $req 0") } ?: false
+    fun request(req: Int, arg: String = ""): Boolean = result(req, arg) == 0
+
+    // The number in the ack, null if tincd did not answer.
+    fun result(req: Int, arg: String = ""): Int? =
+        converse(req, arg)?.lastOrNull()?.split(' ')?.getOrNull(2)?.toIntOrNull()
 
     // Node name -> reachable, from `dump nodes` (status bit 4).
     fun nodes(): Map<String, Boolean> = converse(REQ_DUMP_NODES).orEmpty()
@@ -28,7 +33,7 @@ class TincCtl(private val dir: File) {
         .associate { it[2] to ((it[12].toIntOrNull(16) ?: 0) and 0x10 != 0) }
 
     // Lines up to and including the `18 <req> ...` terminator.
-    private fun converse(req: Int): List<String>? {
+    private fun converse(req: Int, arg: String = ""): List<String>? {
         val cookie = cookie() ?: return null
         return try {
             LocalSocket().use { sock ->
@@ -42,7 +47,7 @@ class TincCtl(private val dir: File) {
                 sock.outputStream.write("0 ^$cookie 0\n".toByteArray())
                 r.readLine() ?: return null
                 r.readLine() ?: return null
-                sock.outputStream.write("18 $req\n".toByteArray())
+                sock.outputStream.write("18 $req $arg".trimEnd().plus("\n").toByteArray())
                 val out = mutableListOf<String>()
                 while (true) {
                     val line = r.readLine() ?: return null
