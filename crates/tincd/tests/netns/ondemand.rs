@@ -1,6 +1,7 @@
-//! `OnDemand = yes` on alice: no meta connection and no packets on the
-//! wire while idle, the first ping dials bob and gets through, and
-//! `IdleTimeout` closes everything again.
+//! `OnDemand = yes` on alice: no active meta connection and no packets
+//! on the wire while idle, the first ping gets through, and
+//! `IdleTimeout` puts her to sleep again. Her doorbell is the subject
+//! of `doorbell.rs`.
 
 use std::env;
 use std::fs;
@@ -29,16 +30,23 @@ fn lo_packets() -> u64 {
         .expect("lo tx_packets")
 }
 
-/// Peer rows in `dump connections` (control conns excluded).
-fn peer_conns(node: &Node) -> usize {
+/// Peers with an active meta connection. The doorbell is dormant and
+/// does not count.
+fn conn_names(node: &Node) -> Vec<String> {
     node.ctl()
         .dump(6)
         .iter()
-        .filter(|row| {
-            row.strip_prefix("18 6 ")
-                .is_some_and(|b| !b.starts_with("<control>"))
+        .filter_map(|row| {
+            let mut fields = row.strip_prefix("18 6 ")?.split_whitespace();
+            let name = fields.next()?;
+            let status = u32::from_str_radix(fields.last()?, 16).ok()?;
+            (status & 0x2 != 0).then(|| name.to_owned())
         })
-        .count()
+        .collect()
+}
+
+fn peer_conns(node: &Node) -> usize {
+    conn_names(node).len()
 }
 
 /// `lo` stays silent for `secs` and alice holds no peer connection.
@@ -514,17 +522,6 @@ impl NearFar {
         self.hub.stop();
         self.pair.finish();
     }
-}
-
-/// Names of alice's peer connections.
-fn conn_names(node: &Node) -> Vec<String> {
-    node.ctl()
-        .dump(6)
-        .iter()
-        .filter_map(|row| row.strip_prefix("18 6 ")?.split_whitespace().next())
-        .filter(|name| *name != "<control>")
-        .map(str::to_owned)
-        .collect()
 }
 
 /// Largest RTT of `count` pings to bob, in ms.

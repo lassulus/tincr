@@ -9,7 +9,6 @@ use super::{
 };
 use crate::underlay::UnderlayAddr;
 
-use crate::clock;
 use crate::conn::Doorbell;
 use crate::keys;
 use std::collections::BTreeSet;
@@ -19,8 +18,10 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::outgoing::OutState;
 use crate::script::{ScriptEnv, ScriptResult};
+use crate::sleeper::Event;
 use crate::{invitation_serve, log_tap, reload, script};
 
+use super::ondemand::OnDemand;
 use super::setup;
 use crate::graph::NodeId;
 use crate::outgoing::OutOrigin;
@@ -54,18 +55,6 @@ impl Daemon {
     /// minute the host was asleep and peers dropped us, so close everything rather
     /// than talk into stale SPTPS contexts.
     fn on_conn_sweep_tick(&mut self, now: Instant) {
-        // Suspend detection. Saturating: a wall clock stepping back reads as zero.
-        let boot = clock::boottime();
-        let sleep_time = boot.saturating_sub(self.last_periodic_run_time);
-        let threshold = Duration::from_secs(u64::from(self.settings.udp_discovery_timeout) * 2);
-        let close_all_connections = sleep_time > threshold;
-        if close_all_connections {
-            log::error!(target: "tincd",
-                        "Awaking from dead after {} seconds of sleep",
-                        sleep_time.as_secs());
-        }
-        self.last_periodic_run_time = boot;
-
         let pingtimeout = Duration::from_secs(u64::from(self.settings.pingtimeout));
         let pinginterval = Duration::from_secs(u64::from(self.settings.pinginterval));
 
@@ -107,15 +96,6 @@ impl Daemon {
                 if stale > pingtimeout {
                     self.terminate(id);
                 }
-                continue;
-            }
-
-            if close_all_connections {
-                log::error!(target: "tincd",
-                            "Forcing connection close after sleep time {} ({})",
-                            conn.name, conn.hostname);
-                // terminate() keys DEL_EDGE on conn.active.
-                self.terminate(id);
                 continue;
             }
 
@@ -171,6 +151,7 @@ impl Daemon {
                 log::info!(target: "tincd::conn",
                            "{conn_name} ({conn_hostname}) didn't respond \
                             to PING in {} seconds", stale.as_secs());
+                self.conn_mut(id).path_dead = true;
                 self.terminate(id);
                 continue;
             }
@@ -554,7 +535,7 @@ impl Daemon {
             }
             SignalWhat::Retry => {
                 log::info!(target: "tincd", "Got SIGALRM, retrying outgoing connections");
-                self.on_retry();
+                self.on_retry(None);
             }
         }
     }
@@ -563,9 +544,11 @@ impl Daemon {
     /// fire retry timers now, and kick the ping sweep so connects stuck on a
     /// pre-suspend fd are reaped this turn. Otherwise a laptop suspended past
     /// `MaxTimeout` waits up to 15 minutes. A sleeping `OnDemand` daemon
-    /// has nothing to retry and stays asleep.
-    pub(super) fn on_retry(&mut self) {
-        if self.ondemand.as_ref().is_some_and(|od| od.asleep) {
+    /// stays asleep and looks for a doorbell on the new network, named
+    /// by `network` if the front end has a name for it.
+    pub(super) fn on_retry(&mut self, network: Option<String>) {
+        self.sleeper_step(Event::NetworkChanged(network));
+        if self.ondemand.as_ref().is_some_and(OnDemand::asleep) {
             return;
         }
         // Zero backoff and wake waiting slots. Dialing ones are left alone.
@@ -766,6 +749,7 @@ impl Daemon {
             // The removed slot may have been the only connection.
             self.ondemand_conn_lost();
             self.ondemand_reloaded();
+            self.sleeper_reloaded();
         }
 
         // host file mtime check. Plus a changed key, which a pinned

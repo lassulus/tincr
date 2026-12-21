@@ -150,6 +150,8 @@ pub(crate) enum CtlReq {
     LookupAddr = 16,
     /// tincr only: replace `DNSForward`; the arguments are the new list.
     DnsForward = 17,
+    /// tincr only: check the doorbell now.
+    Keepalive = 18,
 }
 
 impl CtlReq {
@@ -173,6 +175,7 @@ impl CtlReq {
             15 => Self::Log,
             16 => Self::LookupAddr,
             17 => Self::DnsForward,
+            18 => Self::Keepalive,
             _ => return None,
         })
     }
@@ -203,6 +206,9 @@ pub(crate) const REQ_LOG: CtlReq = CtlReq::Log;
 pub(crate) const REQ_PCAP: CtlReq = CtlReq::Pcap;
 pub(crate) const REQ_LOOKUP_ADDR: CtlReq = CtlReq::LookupAddr;
 pub(crate) const REQ_DNS_FORWARD: CtlReq = CtlReq::DnsForward;
+pub(crate) const REQ_KEEPALIVE: CtlReq = CtlReq::Keepalive;
+/// Longest network id kept from `REQ_RETRY`.
+const NETWORK_ID_MAX: usize = 64;
 /// Reply-only sentinel, never a request — stays a bare `i32`, not a
 /// `CtlReq` variant.
 const REQ_INVALID: i32 = -1;
@@ -227,9 +233,11 @@ pub(crate) enum DispatchResult {
     DumpEdges,
     /// `REQ_RELOAD`. Daemon reloads + replies `"18 1 <r>"`.
     Reload,
-    /// `REQ_RETRY`. Daemon calls `retry()` then
-    /// `control_ok` → `"18 10 0"`.
-    Retry,
+    /// `REQ_RETRY [NETWORK]`. Daemon calls `retry()` then
+    /// `control_ok` → `"18 10 0"`. The network id is tincr only.
+    Retry(Option<String>),
+    /// `REQ_KEEPALIVE`. Acked with the seconds until the next check.
+    Keepalive,
     /// `REQ_PURGE`. Daemon calls `purge()` then
     /// `control_ok` → `"18 8 0"`.
     Purge,
@@ -728,25 +736,9 @@ fn load_peer_host_config(
     ecdsa
 }
 
-/// On SPTPS `HandshakeDone` with `allow_request == ACK`: queue `ACK <udp-port>
-/// <weight> <options-hex>`, the first encrypted line. Also records
-/// `conn.options` and `conn.estimated_weight` for when the peer's ACK arrives.
-/// `global_weight` is tinc.conf `Weight`, the fallback when the host has none;
-/// `None` lets RTT decide.
-pub(crate) fn send_ack(
-    conn: &mut Connection,
-    my_udp_port: u16,
-    myself_options: ConnOptions,
-    global_weight: Option<i32>,
-    now: Instant,
-) -> bool {
-    // Legacy protocol was already rejected in the ID handshake.
-    debug_assert!(conn.protocol_minor >= 2);
-
-    #[expect(clippy::cast_possible_truncation)] // RTT ms fits i32
-    let weight = now.saturating_duration_since(conn.start).as_millis() as i32;
-    // Per-host config OR'd with global options, bit by bit; the
-    // per-host fields were extracted during the ID handshake.
+/// The options our `ACK` announces: per-host config OR'd with the
+/// global options.
+fn ack_options(conn: &Connection, myself_options: ConnOptions) -> ConnOptions {
     let mut opts = ConnOptions::empty();
     // IndirectData: per-host (yes only) or global.
     if conn.host_indirect == Some(true) || myself_options.contains(ConnOptions::INDIRECT) {
@@ -777,13 +769,51 @@ pub(crate) fn send_ack(
     if myself_options.contains(ConnOptions::DOORBELL) {
         opts |= ConnOptions::DOORBELL;
     }
-    conn.options = opts;
+    opts
+}
 
+/// On SPTPS `HandshakeDone` with `allow_request == ACK`: queue `ACK <udp-port>
+/// <weight> <options-hex>`, the first encrypted line. Also records
+/// `conn.options` and `conn.estimated_weight` for when the peer's ACK arrives.
+/// `global_weight` is tinc.conf `Weight`, the fallback when the host has none;
+/// `None` lets RTT decide.
+pub(crate) fn send_ack(
+    conn: &mut Connection,
+    my_udp_port: u16,
+    myself_options: ConnOptions,
+    global_weight: Option<i32>,
+    now: Instant,
+) -> bool {
+    defer_ack(conn, myself_options);
+    send_deferred_ack(conn, my_udp_port, myself_options, global_weight, now)
+}
+
+/// [`send_ack`] without the sending: a sleeping `OnDemand` node sends
+/// its `ACK` after the peer's.
+pub(crate) fn defer_ack(conn: &mut Connection, myself_options: ConnOptions) {
+    // Legacy protocol was already rejected in the ID handshake.
+    debug_assert!(conn.protocol_minor >= 2);
+    conn.options = ack_options(conn, myself_options);
+}
+
+/// The `ACK` that [`defer_ack`] held back. The peer's options may be
+/// merged into `conn.options` by now, so ours are derived again.
+pub(crate) fn send_deferred_ack(
+    conn: &mut Connection,
+    my_udp_port: u16,
+    myself_options: ConnOptions,
+    global_weight: Option<i32>,
+    now: Instant,
+) -> bool {
+    #[expect(clippy::cast_possible_truncation)] // RTT ms fits i32
+    let weight = now.saturating_duration_since(conn.start).as_millis() as i32;
     // Per-host > global > RTT (fallback, not min).
     let weight = conn.host_weight.or(global_weight).unwrap_or(weight);
     conn.estimated_weight = weight;
 
-    let wire_options = conn.options.with_minor(PROT_MINOR).bits();
+    let wire_options = ack_options(conn, myself_options)
+        .with_minor(PROT_MINOR)
+        .bits();
     conn.send(format_args!(
         "{} {} {} {:x}",
         Request::Ack,
@@ -938,7 +968,14 @@ pub(crate) fn handle_control(conn: &mut Connection, line: &[u8]) -> (DispatchRes
         Some(REQ_DUMP_EDGES) => (DispatchResult::DumpEdges, false),
         Some(REQ_DUMP_SUBNETS) => (DispatchResult::DumpSubnets, false),
         Some(REQ_DUMP_CONNECTIONS) => (DispatchResult::DumpConnections, false),
-        Some(REQ_RETRY) => (DispatchResult::Retry, false),
+        Some(REQ_RETRY) => {
+            let network = nth_token(line, 2).map(|id| {
+                let end = id.floor_char_boundary(NETWORK_ID_MAX);
+                id.get(..end).unwrap_or_default().to_owned()
+            });
+            (DispatchResult::Retry(network), false)
+        }
+        Some(REQ_KEEPALIVE) => (DispatchResult::Keepalive, false),
         Some(REQ_PURGE) => (DispatchResult::Purge, false),
         Some(REQ_SET_DEBUG) => {
             // Level is the 3rd token; negative values are a valid

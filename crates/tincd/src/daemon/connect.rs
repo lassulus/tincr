@@ -1,3 +1,4 @@
+use super::ondemand::OnDemand;
 use super::{ConnId, Daemon, IoWhat, NodeState, TimerWhat};
 use crate::graph::NodeId;
 use crate::underlay::UnderlayAddr;
@@ -13,6 +14,7 @@ use crate::outgoing::{
     ConnectAttempt, OutOrigin, OutState, Outgoing, OutgoingId, ProxyConfig, next_dial_addr,
     probe_connecting, try_connect, try_connect_via_proxy,
 };
+use crate::sleeper::{Bell, Event};
 use crate::socks;
 use tinc_sptps::Role;
 
@@ -69,6 +71,17 @@ impl Daemon {
         // `DORMANT` came first: the peer sleeps. `AWAKE` activates.
         if conn.doorbell != Doorbell::No {
             return Ok(false);
+        }
+        let peer = conn.name.clone();
+        if let Some(od) = self.ondemand.as_mut() {
+            // `conn.options` keeps the bit only if both ends set it.
+            let capable = parsed.his_options.contains(ConnOptions::DOORBELL);
+            od.sleeper.machine.learn(peer.clone(), capable);
+            // Dialled for a doorbell: asked or closed, never activated.
+            if od.asleep() {
+                self.sleeper_step(Event::Ack(Bell { conn: id, peer }));
+                return Ok(false);
+            }
         }
         Ok(self.activate(id))
     }
@@ -340,6 +353,8 @@ impl Daemon {
                        "Closing connection with {}", conn.name);
         }
         let was_active = conn.active;
+        let path_dead = conn.path_dead;
+        let is_control = conn.control;
         if conn.counted_pending {
             self.pending_meta = self.pending_meta.saturating_sub(1);
         }
@@ -379,6 +394,9 @@ impl Daemon {
         }
         if was_active && conn_outgoing.is_some() && self.ondemand.is_some() {
             self.ondemand_conn_lost();
+        }
+        if !is_control {
+            self.sleeper_conn_closed(id, &conn_name, conn_outgoing.is_some(), path_dead);
         }
         self.doorbell_closed(id, &conn_name);
     }
@@ -529,7 +547,7 @@ impl Daemon {
         let oid = self
             .outgoings
             .insert(Outgoing::new(name, origin, addr_cache));
-        if !self.ondemand.as_ref().is_some_and(|od| od.asleep) {
+        if !self.ondemand.as_ref().is_some_and(OnDemand::asleep) {
             self.setup_outgoing_connection(oid);
         }
     }
@@ -577,6 +595,19 @@ impl Daemon {
             return;
         }
 
+        self.refresh_dial_addrs(oid);
+        self.do_outgoing_connection(oid);
+    }
+
+    /// Start a fresh round over the addresses of slot `oid`.
+    pub(super) fn refresh_dial_addrs(&mut self, oid: OutgoingId) {
+        let Some(outgoing) = self.outgoings.get(oid) else {
+            return;
+        };
+        let name = outgoing.node_name.clone();
+        // No node_ids entry = never ACK'd.
+        let nid = self.node_ids.get(&name).copied();
+
         // Edge-walk for known addresses, per retry on a fresh graph snapshot: for each
         // of bob's outgoing edges, the reverse edge's address is what that neighbour
         // reported seeing bob at. Reverseless edges (half-arrived gossip) are skipped;
@@ -614,8 +645,6 @@ impl Daemon {
                 self.dns_worker.request(DnsTag::Outgoing(name), hosts);
             }
         }
-
-        self.do_outgoing_connection(oid);
     }
 
     /// Insert `conn` into the slotmap and register its fd with the
@@ -642,18 +671,30 @@ impl Daemon {
         }
     }
 
-    /// Walk addr cache, register first non-sync-fail.
+    /// Dial the slot's next address, or back off when none is left.
+    pub(super) fn do_outgoing_connection(&mut self, oid: OutgoingId) {
+        // A dial that already failed has nothing to redial from.
+        let dialled = self
+            .dial_next(oid)
+            .filter(|&id| self.conns.contains_key(id));
+        match (dialled, self.outgoings.get_mut(oid)) {
+            (Some(id), Some(o)) => o.state = OutState::Dialing(id),
+            (Some(_), None) => {}
+            (None, _) => self.retry_outgoing(oid),
+        }
+    }
+
+    /// Walk addr cache, register first non-sync-fail. `None`: no address
+    /// left in this round. The slot's state is the caller's.
     /// `PROXY_EXEC`: socketpair+fork, skip async probe. `PROXY_SOCKS`/
     /// HTTP: connect to PROXY addr; peer addr still walked (it's the
     /// CONNECT target).
-    pub(super) fn do_outgoing_connection(&mut self, oid: OutgoingId) {
+    pub(super) fn dial_next(&mut self, oid: OutgoingId) -> Option<ConnId> {
         // Cloned once: settings.proxy is immutable for the loop's
         // lifetime, no need to re-clone per address attempt.
         let proxy = self.settings.proxy.clone();
         loop {
-            let Some(outgoing) = self.outgoings.get_mut(oid) else {
-                return;
-            };
+            let outgoing = self.outgoings.get_mut(oid)?;
             let name = outgoing.node_name.clone();
 
             // PROXY_EXEC.
@@ -669,8 +710,7 @@ impl Daemon {
             let Some(addr) = next else {
                 log::error!(target: "tincd::conn",
                             "Could not set up a meta connection to {name}");
-                self.retry_outgoing(oid);
-                return;
+                return None;
             };
 
             if let Some(ProxyConfig::Exec { cmd }) = &proxy {
@@ -701,9 +741,6 @@ impl Daemon {
                 let Some(id) = self.register_conn(conn, Io::Read) else {
                     continue;
                 };
-                if let Some(o) = self.outgoings.get_mut(oid) {
-                    o.state = OutState::Dialing(id);
-                }
                 // Proxy is transport; peer expects ID.
                 if let Some(conn) = self.conns.get_mut(id) {
                     log::info!(target: "tincd::conn",
@@ -725,7 +762,7 @@ impl Daemon {
                         self.terminate(id);
                     }
                 }
-                return;
+                return Some(id);
             }
 
             // SOCKS/HTTP: connect to PROXY addr.
@@ -740,8 +777,7 @@ impl Daemon {
                 let Some(&proxy_addr) = self.proxy_addrs.first() else {
                     log::error!(target: "tincd::conn",
                                 "Proxy address not resolved (yet) for {name}");
-                    self.retry_outgoing(oid);
-                    return;
+                    return None;
                 };
                 try_connect_via_proxy(proxy_addr, addr.get(), &name, &self.settings.sockopts)
             } else {
@@ -773,16 +809,10 @@ impl Daemon {
                     let Some(id) = self.register_conn(conn, Io::ReadWrite) else {
                         continue;
                     };
-                    if let Some(o) = self.outgoings.get_mut(oid) {
-                        o.state = OutState::Dialing(id);
-                    }
-                    return;
+                    return Some(id);
                 }
                 ConnectAttempt::Retry => {}
-                ConnectAttempt::Exhausted => {
-                    self.retry_outgoing(oid);
-                    return;
-                }
+                ConnectAttempt::Exhausted => return None,
             }
         }
     }

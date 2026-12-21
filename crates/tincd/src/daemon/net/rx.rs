@@ -1,5 +1,5 @@
 use super::super::Daemon;
-use super::super::ondemand::LOG_TARGET as ONDEMAND_LOG;
+use super::super::ondemand::{LOG_TARGET as ONDEMAND_LOG, OnDemand};
 use super::{PUNT_DRAIN_CAP, UDP_RX_BATCH, UDP_RX_BUFSZ, UdpRxBatch, ss_to_std};
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 use nix::sys::socket::{SockaddrStorage as NixSS, recvfrom};
@@ -91,7 +91,7 @@ impl Daemon {
         // peer holding an outgoing slot to us (its `AutoConnect` picked us
         // while awake) redials the moment our idle close drops it; waking
         // for that would undo every sleep.
-        if self.ondemand.as_ref().is_some_and(|od| od.asleep) {
+        if self.ondemand.as_ref().is_some_and(OnDemand::asleep) {
             log::info!(target: ONDEMAND_LOG,
                        "Refusing connection from {peer}: asleep");
             return; // `sock` drops → close

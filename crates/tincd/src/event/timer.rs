@@ -12,6 +12,8 @@ use std::fmt;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use crate::clock;
+
 /// Owned timer slot. Dropping it cancels the timer, so a timer can't
 /// outlive the state that armed it.
 #[must_use]
@@ -89,7 +91,7 @@ impl<W: Copy> Timers<W> {
             free: Vec::new(),
             dropped: Rc::default(),
             seq: 0,
-            now: Instant::now(),
+            now: clock::now(),
             runs_suspended: None,
             fired: Vec::new(),
         }
@@ -241,7 +243,7 @@ impl<W: Copy> Timers<W> {
         self.fired.clear();
         self.reap();
         // Single clock read per execute.
-        self.now = Instant::now();
+        self.now = clock::now();
 
         loop {
             match self.by_deadline.first_key_value() {
@@ -279,7 +281,7 @@ impl<W: Copy> Timers<W> {
 
     /// Current cached `now`. Exposed because the daemon's ping-interval
     /// check wants the same now the timer comparisons used, not a fresh
-    /// `Instant::now()` per check.
+    /// clock read per check.
     #[must_use]
     pub(crate) const fn now(&self) -> Instant {
         self.now
@@ -290,7 +292,7 @@ impl<W: Copy> Timers<W> {
     /// timestamps up to one poll timeout in the past and the ping
     /// sweep would reap fresh connections "during authentication".
     pub(crate) fn refresh(&mut self) {
-        self.now = Instant::now();
+        self.now = clock::now();
     }
 
     /// True if no timers are armed. Tests use this; daemon shouldn't
@@ -489,12 +491,7 @@ mod tests {
         assert_eq!(out, vec![What::Retry(1)]);
 
         t.resume();
-        let left = t.tick(&mut out);
-        assert!(
-            left.is_some_and(|d| d > Duration::from_millis(10)),
-            "{left:?}"
-        );
-        assert_eq!(out, vec![]);
+        assert_eq!(t.next_timeout(), Some(Duration::from_millis(20)));
         drop(ping);
         sleep(Duration::from_millis(25));
         t.tick(&mut out);

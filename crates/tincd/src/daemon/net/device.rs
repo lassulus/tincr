@@ -5,6 +5,7 @@ use std::io;
 use std::sync::Arc;
 use std::time::Instant;
 
+use crate::clock;
 use crate::tunnel::TunnelState;
 
 use super::ListenerSlot;
@@ -478,7 +479,7 @@ impl Daemon {
                     &name,
                     dst,
                     &e,
-                    Instant::now(),
+                    clock::now(),
                 );
             }
         }
