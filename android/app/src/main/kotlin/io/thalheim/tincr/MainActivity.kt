@@ -74,7 +74,7 @@ class MainActivity : ComponentActivity() {
         val scope = rememberCoroutineScope()
         LaunchedEffect(Unit) {
             while (true) {
-                val running = TincrVpnService.running
+                val running = running()
                 val (nodes, tail) = withContext(Dispatchers.IO) {
                     (if (running) TincCtl(netDir).nodes() else emptyMap()) to
                         DaemonLog(netDir).tail(200)
@@ -114,7 +114,7 @@ class MainActivity : ComponentActivity() {
         }
         MainScreen(
             state, tab, onTab = { tab = it },
-            onToggle = { if (TincrVpnService.running) stop() else prepareAndStart() },
+            onToggle = { if (running()) stop() else prepareAndStart() },
             onHelpReport = { sendHelpReport(log) },
             onSettings = { advanced = true },
         )
@@ -134,6 +134,8 @@ class MainActivity : ComponentActivity() {
             inviter = cfg.inviter ?: "the person who invited you",
         )
     }
+
+    private fun running() = TincrVpnService.status.value.phase != VpnCore.Phase.OFF
 
     private fun scanQr() {
         scan.launch(

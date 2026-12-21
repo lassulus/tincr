@@ -10,17 +10,30 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.VpnService
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import android.os.SystemClock
 import android.telephony.TelephonyManager
 import android.util.Log
+import io.thalheim.tincr.VpnCore.Action
+import io.thalheim.tincr.VpnCore.Event
 import io.thalheim.tincr.WakeLocks.Purpose
 import java.io.File
-import java.util.concurrent.Executors
-import java.util.concurrent.RejectedExecutionException
+import java.io.IOException
 import kotlin.concurrent.thread
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 
+data class VpnStatus(
+    val phase: VpnCore.Phase = VpnCore.Phase.OFF,
+    // Why the VPN went off by itself.
+    val error: String? = null,
+)
+
+// Turns what Android and tincd do into events for VpnCore and carries
+// out its actions. Nothing is decided here.
 class TincrVpnService : VpnService() {
     companion object {
         const val ACTION_STOP = "io.thalheim.tincr.STOP"
@@ -28,53 +41,42 @@ class TincrVpnService : VpnService() {
         private const val TAG = "tincr"
         private const val CHANNEL = "tincr-vpn"
         private const val TUN_SOCKET = "tincr-tun"
+        private const val PREFS = "vpn"
+        private const val ENABLED = "enabled"
 
-        @Volatile
-        var running = false
-            private set
+        // Shared by all instances: a service that Android destroys has
+        // shut down before its successor starts.
+        private val worker = HandlerThread("tincr-vpn").apply { start() }
+        private val handler = Handler(worker.looper)
 
-        @Volatile
-        private var starting = false
+        private val published = MutableStateFlow(VpnStatus())
+        val status: StateFlow<VpnStatus> = published
     }
 
+    private val dir by lazy { File(filesDir, "networks/default") }
+    private val prefs by lazy { getSharedPreferences(PREFS, MODE_PRIVATE) }
+    private lateinit var core: VpnCore
+
+    // From here to the alarm, only the worker thread reads and writes.
     private var tun: ParcelFileDescriptor? = null
     private var daemon: Tincd? = null
-    private var netCallback: ConnectivityManager.NetworkCallback? = null
     private var fdServer: TunFdServer? = null
+    private var netCallback: ConnectivityManager.NetworkCallback? = null
 
-    @Volatile
-    private var confDir: File? = null
+    // Counts launches and shutdowns. What an earlier tincd still
+    // reports is dropped.
+    private var generation = 0
 
-    // One thread: tincd has to see the network ids in callback order.
-    private val ctl = Executors.newSingleThreadExecutor()
+    // The newest start the worker has seen. Stopping with it leaves a
+    // service alone that got a start since.
+    private var seenStartId = 0
 
-    // A late callback may find the service destroyed.
-    private fun later(request: () -> Unit) {
-        try {
-            ctl.execute(request)
-        } catch (e: RejectedExecutionException) {
-        }
-    }
-
+    private val locks = WakeLocks()
     private val wakeLock by lazy {
         getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "tincr:wake")
             .apply { setReferenceCounted(false) }
     }
-    private val locks = WakeLocks()
-
-    private fun hold(purpose: Purpose, millis: Long) = synchronized(locks) {
-        need(locks.hold(purpose, millis, SystemClock.elapsedRealtime()))
-    }
-
-    private fun release(purpose: Purpose) = synchronized(locks) {
-        need(locks.release(purpose, SystemClock.elapsedRealtime()))
-    }
-
-    private fun need(millis: Long) {
-        if (millis > 0) wakeLock.acquire(millis) else if (wakeLock.isHeld) wakeLock.release()
-    }
-
     private val keepaliveAlarm by lazy {
         PendingIntent.getService(
             this, 1,
@@ -83,145 +85,158 @@ class TincrVpnService : VpnService() {
         )
     }
 
+    override fun onCreate() {
+        super.onCreate()
+        core = VpnCore(prefs.getBoolean(ENABLED, false))
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            stopVpn()
-            // A start that came in since keeps the service.
-            stopSelf(startId)
-            return START_NOT_STICKY
-        }
-        if (intent?.action == ACTION_KEEPALIVE) {
-            // A late alarm must not start a VPN the user stopped, now or
-            // when Android recreates a sticky service.
-            if (!running) {
-                // Stopping now would take a start in progress with it.
-                if (starting) return START_STICKY
-                stopSelf(startId)
-                return START_NOT_STICKY
+        val event = when {
+            intent == null -> Event.Resume
+            intent.action == ACTION_STOP -> Event.Stop
+            intent.action == ACTION_KEEPALIVE -> {
+                // The alarm only holds the CPU until this returns.
+                hold(Purpose.CHECK, Doorbell.CHECK_LOCK_MS)
+                Event.Alarm
             }
-            // The alarm only holds the CPU until this returns.
-            hold(Purpose.CHECK, Doorbell.CHECK_LOCK_MS)
-            later { keepalive() }
-            return START_STICKY
+            // Android wants the notification within 5 s of the start,
+            // and the worker may be busy stopping the previous tincd.
+            else -> foreground()?.let { Event.Failed(it) } ?: Event.Start
         }
-        // In the foreground for as long as tincd runs: Doze closes the
-        // sockets of anything else, tincd's doorbell included.
-        startForeground(1, notification())
-        starting = true
-        thread(name = "tincr-start") {
-            try {
-                startVpn()
-            } finally {
-                starting = false
-            }
+        handler.post {
+            seenStartId = startId
+            dispatch(event)
         }
-        return START_STICKY
+        return if (event == Event.Stop) START_NOT_STICKY else START_STICKY
     }
 
-    private fun startVpn() {
-        if (daemon != null) return
-        val config = NetworkConfig.load(File(filesDir, "networks/default"))
-        val tun = establishWithRetry(config) ?: run {
-            Log.e(TAG, "establish() returned null (VPN permission revoked?)")
-            stopSelf()
-            return
-        }
-        this.tun = tun
+    override fun onRevoke() = post(Event.Revoked)
 
-        val server = TunFdServer(TUN_SOCKET, tun.fileDescriptor).also { fdServer = it }
-        val runner = Tincd(this, config.dir, config.logLevel, ::onDaemonLine).also { daemon = it }
-        runner.start(TincConf.options(config.dir))
-        // tincd connects to @tincr-tun and receives the tun fd.
-        val served = server.serveOnce(30_000) { runner.alive }
-        fdServer = null
-        if (!served) {
-            Log.e(TAG, "tincd never picked up the tun fd")
-            stopVpn()
-            stopSelf()
-            return
-        }
-        watchNetwork(config)
-        confDir = config.dir
-        running = true
-        keepalive()
+    override fun onDestroy() {
+        post(Event.Destroyed)
+        super.onDestroy()
     }
 
-    // tincd says it wakes before it does anything else. Without the lock
-    // the phone suspends again 100 ms after the packet that rang.
-    private fun onDaemonLine(line: String) {
-        when (Doorbell.event(line)) {
-            Doorbell.Event.WAKE, Doorbell.Event.SLEEP ->
-                hold(Purpose.EXCHANGE, Doorbell.EXCHANGE_LOCK_MS)
-            // tincd has a new check or search planned: the alarm follows.
-            Doorbell.Event.PARKED -> later {
-                keepalive()
-                release(Purpose.EXCHANGE)
-            }
-            // Not REQ_KEEPALIVE: it would start the next search at once.
-            Doorbell.Event.NO_DOORBELL -> {
-                setAlarm(Doorbell.ALARM_FLOOR_SECS * 1000L)
-                release(Purpose.EXCHANGE)
-            }
-            null -> {}
-        }
+    private fun post(event: Event) {
+        handler.post { dispatch(event) }
     }
 
-    // Let tincd check its doorbell now, and come back when it wants the
-    // next check. tincd's own timer does not run while the phone sleeps.
-    private fun keepalive() {
-        val dir = confDir ?: return
-        // No more alarms for a tincd that died.
-        if (daemon?.alive != true) return
-        val answer = TincCtl(dir).result(TincCtl.REQ_KEEPALIVE)
-        setAlarm(Doorbell.alarmDelayMillis(answer) ?: return)
+    // For the threads of one launch.
+    private fun post(launch: Int, event: Event) {
+        handler.post { if (launch == generation) dispatch(event) }
     }
 
-    // Replaces the alarm that is set.
-    private fun setAlarm(delay: Long) {
-        synchronized(keepaliveAlarm) {
-            // stopVpn may have cancelled the alarm while tincd answered.
-            if (!running) return
-            getSystemService(AlarmManager::class.java).setAndAllowWhileIdle(
+    private fun dispatch(event: Event) {
+        core.step(event, SystemClock.elapsedRealtime()).forEach(::perform)
+    }
+
+    private fun perform(action: Action) {
+        when (action) {
+            Action.Launch -> launch()
+            Action.Shutdown -> shutdown()
+            is Action.Report ->
+                if (TincCtl(dir).result(TincCtl.REQ_RETRY, action.networkId) == null) {
+                    post(Event.Unsent)
+                }
+            // tincd checks its doorbell now and says when it wants the
+            // next check. Its own timer does not run while the phone sleeps.
+            Action.Keepalive -> post(Event.Answer(TincCtl(dir).result(TincCtl.REQ_KEEPALIVE)))
+            is Action.SetAlarm -> getSystemService(AlarmManager::class.java).setAndAllowWhileIdle(
                 AlarmManager.ELAPSED_REALTIME_WAKEUP,
-                SystemClock.elapsedRealtime() + delay,
+                SystemClock.elapsedRealtime() + action.millis,
                 keepaliveAlarm,
             )
+            is Action.Hold -> hold(action.purpose, action.millis)
+            is Action.Release -> synchronized(locks) {
+                need(locks.release(action.purpose, SystemClock.elapsedRealtime()))
+            }
+            is Action.Remember -> prefs.edit().putBoolean(ENABLED, action.enabled).commit()
+            is Action.Publish -> published.value = VpnStatus(action.phase, action.error)
+            Action.Finish -> {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf(seenStartId)
+            }
         }
     }
 
-    // Retry: consent may land just after service start.
-    private fun establishWithRetry(config: NetworkConfig): ParcelFileDescriptor? {
-        repeat(5) { attempt ->
-            Builder()
-                .setSession("tincr")
-                .setMtu(config.mtu)
-                // tincd runs under our UID. Its own sockets must not loop into the tun.
-                .addDisallowedApplication(packageName)
-                // Only the mesh is routed, so apps may bind to a network
-                // below the VPN. Wireless Android Auto does, to reach the
-                // car's hotspot.
-                .allowBypass()
-                .apply {
-                    config.addresses.forEach { addAddress(it.address, it.prefix) }
-                    config.routes.forEach { addRoute(it.address, it.prefix) }
-                    config.dnsServers.forEach { addDnsServer(it) }
-                    config.searchDomains.forEach { addSearchDomain(it) }
-                }
-                .establish()?.let { return it }
-            Log.w(TAG, "establish() null, attempt $attempt")
-            Thread.sleep(1000)
+    // The main thread takes the alarm's lock, the worker all others.
+    private fun hold(purpose: Purpose, millis: Long) = synchronized(locks) {
+        need(locks.hold(purpose, millis, SystemClock.elapsedRealtime()))
+    }
+
+    private fun need(millis: Long) {
+        if (millis > 0) wakeLock.acquire(millis) else if (wakeLock.isHeld) wakeLock.release()
+    }
+
+    // In the foreground for as long as tincd runs: Doze closes the
+    // sockets of anything else, tincd's doorbell included. Returns why
+    // Android refused.
+    private fun foreground(): String? = try {
+        startForeground(1, notification())
+        null
+    } catch (e: RuntimeException) {
+        Log.w(TAG, "startForeground refused", e)
+        "Android did not let the VPN run: ${e.message}"
+    }
+
+    private fun launch() {
+        val launch = ++generation
+        val failure = try {
+            tryLaunch(launch)
+        } catch (e: IOException) {
+            "Could not start: ${e.message}"
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "start failed", e)
+            "Could not start: ${e.message}"
         }
+        failure?.let { post(launch, Event.Failed(it)) }
+    }
+
+    private fun tryLaunch(launch: Int): String? {
+        // A stop queued before this start removed the notification.
+        foreground()?.let { return it }
+        if (!File(dir, "tinc.conf").isFile) return "This phone has not joined a network yet."
+        val config = NetworkConfig.load(dir)
+        // Null without consent, and while another app is the Always-on VPN.
+        val tun = establish(config) ?: return "Android did not hand out the VPN."
+        this.tun = tun
+        val server = TunFdServer(TUN_SOCKET, tun.fileDescriptor).also { fdServer = it }
+        val tincd = Tincd(
+            this, dir, config.logLevel,
+            onLine = { post(launch, Event.Line(it)) },
+            onExit = { post(launch, Event.Exited(it)) },
+        ).also { daemon = it }
+        tincd.start(TincConf.options(dir))
+        // tincd connects to @tincr-tun and receives the tun fd.
+        thread(name = "tincr-tun") {
+            if (!server.serveOnce(30_000) { tincd.alive }) {
+                post(launch, Event.Failed("tincd did not take the tun device."))
+            }
+        }
+        watchNetwork()
         return null
     }
 
-    // On network change tell tincd to redial past its backoff, or asleep
-    // to move its doorbell, and which network it is on now.
-    private fun watchNetwork(config: NetworkConfig) {
-        val cm = getSystemService(ConnectivityManager::class.java)
-        val cb = object : ConnectivityManager.NetworkCallback() {
-            @Volatile
-            private var last: Triple<Network, String, Boolean>? = null
+    private fun establish(config: NetworkConfig): ParcelFileDescriptor? =
+        Builder()
+            .setSession("tincr")
+            .setMtu(config.mtu)
+            // tincd runs under our UID. Its own sockets must not loop into the tun.
+            .addDisallowedApplication(packageName)
+            // Only the mesh is routed, so apps may bind to a network
+            // below the VPN. Wireless Android Auto does, to reach the
+            // car's hotspot.
+            .allowBypass()
+            .apply {
+                config.addresses.forEach { addAddress(it.address, it.prefix) }
+                config.routes.forEach { addRoute(it.address, it.prefix) }
+                config.dnsServers.forEach { addDnsServer(it) }
+                config.searchDomains.forEach { addSearchDomain(it) }
+            }
+            .establish()
 
+    private fun watchNetwork() {
+        val cb = object : ConnectivityManager.NetworkCallback() {
             // Follows every onAvailable since API 26, and repeats for
             // changes that do not matter here, such as signal strength.
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
@@ -231,63 +246,37 @@ class TincrVpnService : VpnService() {
                     operator = getSystemService(TelephonyManager::class.java)?.networkOperator,
                 )
                 // Validated: a captive portal let us through.
-                val seen = Triple(
-                    network, id, caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
-                )
-                if (last == seen) return
-                last = seen
-                retry(id)
+                val validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                dispatch(Event.Underlay(VpnCore.Network(network.networkHandle, id, validated)))
             }
 
-            // No successor: tincd must not blame the keepalive interval
-            // for a doorbell that went with the network.
-            override fun onLost(network: Network) {
-                last = null
-                retry("")
-            }
-
-            private fun retry(id: String) {
-                // Asleep, tincd moves its doorbell and logs nothing that
-                // takes the lock.
-                hold(Purpose.NETWORK, Doorbell.EXCHANGE_LOCK_MS)
-                later {
-                    // Not up yet: the next callback sends it again.
-                    if (TincCtl(config.dir).result(TincCtl.REQ_RETRY, id) == null) last = null
-                }
-            }
+            override fun onLost(network: Network) = dispatch(Event.Underlay(null))
         }
         // The app is excluded from the VPN, so its default network is the
         // one tincd's sockets use.
-        cm.registerDefaultNetworkCallback(cb)
+        getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(cb, handler)
         netCallback = cb
     }
 
-    private fun stopVpn() {
-        synchronized(keepaliveAlarm) {
-            running = false
-            confDir = null
-            getSystemService(AlarmManager::class.java).cancel(keepaliveAlarm)
-        }
+    private fun shutdown() {
+        generation++
+        getSystemService(AlarmManager::class.java).cancel(keepaliveAlarm)
         synchronized(locks) {
             locks.clear()
-            if (wakeLock.isHeld) wakeLock.release()
+            need(0)
         }
-        fdServer?.close()
-        fdServer = null
         netCallback?.let {
             getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(it)
         }
         netCallback = null
-        daemon?.stop()
+        // Unblocks a tincd that still waits for the tun fd.
+        fdServer?.close()
+        fdServer = null
+        // Without a child this still stops the tincd of a dead process.
+        (daemon ?: Tincd(this, dir)).stop()
         daemon = null
         tun?.close()
         tun = null
-    }
-
-    override fun onDestroy() {
-        stopVpn()
-        ctl.shutdown()
-        super.onDestroy()
     }
 
     private fun notification(): Notification {

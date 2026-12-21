@@ -17,12 +17,15 @@ object Doorbell {
     // suspend, so beyond these exchanges it needs no lock.
     const val EXCHANGE_LOCK_MS = 25_000L
 
-    enum class Event { WAKE, SLEEP, PARKED, NO_DOORBELL }
+    enum class Event { READY, WAKE, SLEEP, ASKING, PARKED, NO_DOORBELL }
 
-    // tincd prints the wake line before it answers the relay.
+    // tincd prints Ready once its control socket is up, and the wake
+    // line before it answers the relay.
     fun event(line: String): Event? = when {
+        line.endsWith("] Ready") -> Event.READY
         "Waking up: " in line -> Event.WAKE
         "going to sleep" in line -> Event.SLEEP
+        " to hold our doorbell" in line -> Event.ASKING
         " holds our doorbell" in line -> Event.PARKED
         "No doorbell, trying again" in line -> Event.NO_DOORBELL
         else -> null

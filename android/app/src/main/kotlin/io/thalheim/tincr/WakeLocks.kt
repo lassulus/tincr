@@ -11,8 +11,8 @@ class WakeLocks {
         // tincd wakes up or goes to sleep. Ends when it is parked.
         EXCHANGE,
 
-        // tincd moves its doorbell to another network. It prints nothing
-        // that tells this move from an earlier one, so only time ends it.
+        // A sleeping tincd moves its doorbell to another network. Ends
+        // when it is parked there.
         NETWORK,
     }
 
