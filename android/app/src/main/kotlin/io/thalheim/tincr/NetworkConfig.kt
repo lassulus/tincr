@@ -17,11 +17,7 @@ data class NetworkConfig(
     val logLevel: Int = 2,
 ) {
     val name: String?
-        get() = File(dir, "tinc.conf").takeIf { it.isFile }?.useLines { lines ->
-            lines.map { it.split("=", limit = 2) }
-                .firstOrNull { it.size == 2 && it[0].trim().equals("Name", ignoreCase = true) }
-                ?.get(1)?.trim()
-        }
+        get() = TincConf.name(dir)
     val hosts: List<String>
         get() = File(dir, "hosts").list()?.sorted().orEmpty()
 

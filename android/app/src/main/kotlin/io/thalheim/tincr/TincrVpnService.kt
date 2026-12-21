@@ -115,7 +115,7 @@ class TincrVpnService : VpnService() {
 
         val server = TunFdServer(TUN_SOCKET, tun.fileDescriptor).also { fdServer = it }
         val runner = Tincd(this, config.dir, config.logLevel, ::onDaemonLine).also { daemon = it }
-        runner.start()
+        runner.start(TincConf.options(config.dir))
         // tincd connects to @tincr-tun and receives the tun fd.
         val served = server.serveOnce(30_000) { runner.alive }
         fdServer = null
@@ -182,6 +182,10 @@ class TincrVpnService : VpnService() {
                 .setMtu(config.mtu)
                 // tincd runs under our UID. Its own sockets must not loop into the tun.
                 .addDisallowedApplication(packageName)
+                // Only the mesh is routed, so apps may bind to a network
+                // below the VPN. Wireless Android Auto does, to reach the
+                // car's hotspot.
+                .allowBypass()
                 .apply {
                     config.addresses.forEach { addAddress(it.address, it.prefix) }
                     config.routes.forEach { addRoute(it.address, it.prefix) }

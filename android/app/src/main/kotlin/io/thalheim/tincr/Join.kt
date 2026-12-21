@@ -51,11 +51,6 @@ object Join {
         val vpn = vpnConf(data)
         File(dir, "vpn.conf").writeText(vpn)
         File(dir, "tinc.conf").appendText("DeviceType = fd\nDevice = @tincr-tun\n")
-        val own = ownName(data)
-        // Ports below 1024 are refused for apps.
-        File(dir, "hosts/$own").let { f ->
-            if (f.readLines().none { key(it) == "port" }) f.appendText("Port = 0\n")
-        }
         File(dir, "tinc-up").delete()
     }
 
