@@ -24,15 +24,17 @@ class VpnCore(private var enabled: Boolean) {
 
         // Something on the way up did not work.
         data class Failed(val reason: String) : Event
-        data class Underlay(val network: Network?) : Event
+        // `dns`: the resolvers of that network.
+        data class Underlay(val network: Network?, val dns: List<String> = emptyList()) : Event
         data class Line(val text: String) : Event
         data class Exited(val code: Int) : Event
 
         // tincd's answer to Keepalive, null for none.
         data class Answer(val seconds: Int?) : Event
 
-        // tincd did not take a Report.
-        data object Unsent : Event
+        // tincd did not take this Report or Forward.
+        data class Unsent(val action: Action) : Event
+        data object SyncDue : Event
     }
 
     sealed interface Action {
@@ -44,7 +46,14 @@ class VpnCore(private var enabled: Boolean) {
         // cancel the alarm and drop all wake locks.
         data object Shutdown : Action
         data class Report(val networkId: String) : Action
+
+        // Where tincd sends lookups that are not for the mesh. Android
+        // has no split DNS, so the VPN's DNS server gets them all.
+        data class Forward(val dns: List<String>) : Action
         data object Keepalive : Action
+
+        // SyncDue after this time.
+        data class SyncLater(val millis: Long) : Action
         data class SetAlarm(val millis: Long) : Action
         data class Hold(val purpose: Purpose, val millis: Long) : Action
         data class Release(val purpose: Purpose) : Action
@@ -72,6 +81,8 @@ class VpnCore(private var enabled: Boolean) {
 
     // What tincd knows. Null: it has to be told again.
     private var sent: Sent? = null
+    private var dns: List<String> = emptyList()
+    private var sentDns: List<String>? = null
     private var lastLine: String? = null
 
     // A sleeping tincd was told of a network. False until it asks a
@@ -80,7 +91,10 @@ class VpnCore(private var enabled: Boolean) {
 
     fun step(event: Event, now: Long): List<Action> {
         val out = ArrayList<Action>()
-        if (event is Event.Underlay) network = event.network
+        if (event is Event.Underlay) {
+            network = event.network
+            dns = event.dns
+        }
         if (event is Event.Line) lastLine = event.text
         // The service took the lock for a check that will not happen.
         if (event == Event.Alarm && state !is State.On) out += Action.Release(Purpose.CHECK)
@@ -117,6 +131,7 @@ class VpnCore(private var enabled: Boolean) {
                 moveAsked = null
                 // tincd starts without a network id.
                 sent = Sent(null)
+                sentDns = null
                 out += Action.Publish(Phase.ON)
                 sync(out)
                 out += Action.Keepalive
@@ -164,7 +179,13 @@ class VpnCore(private var enabled: Boolean) {
                 if (asleep) Doorbell.alarmDelayMillis(event.seconds)?.let { out += Action.SetAlarm(it) }
             }
             is Event.Underlay -> sync(out)
-            Event.Unsent -> sent = null
+            is Event.Unsent -> {
+                if (event.action is Action.Report) sent = null else sentDns = null
+                // Asleep each try would hold the CPU, so the alarm does it.
+                out += if (asleep) Action.SetAlarm(Doorbell.ALARM_FLOOR_SECS * 1000L)
+                else Action.SyncLater(RETRY_MS)
+            }
+            Event.SyncDue -> sync(out)
             Event.Start, Event.Resume ->
                 out += Action.Publish(if (asleep) Phase.ASLEEP else Phase.ON)
             // A tincd that ran for a while gets another try. One that
@@ -239,15 +260,20 @@ class VpnCore(private var enabled: Boolean) {
     // its doorbell. An empty id says the network is gone, so tincd does
     // not blame its keepalive interval for the doorbell that went with it.
     private fun sync(out: MutableList<Action>) {
-        if (sent == Sent(network)) return
-        sent = Sent(network)
-        // Awake, tincd redials by itself and the traffic that keeps
-        // it awake keeps the phone awake.
-        if (asleep) {
-            moveAsked = false
-            out += Action.Hold(Purpose.NETWORK, Doorbell.EXCHANGE_LOCK_MS)
+        if (sent != Sent(network)) {
+            sent = Sent(network)
+            // Awake, tincd redials by itself and the traffic that keeps
+            // it awake keeps the phone awake.
+            if (asleep) {
+                moveAsked = false
+                out += Action.Hold(Purpose.NETWORK, Doorbell.EXCHANGE_LOCK_MS)
+            }
+            out += Action.Report(network?.id.orEmpty())
         }
-        out += Action.Report(network?.id.orEmpty())
+        if (sentDns != dns) {
+            sentDns = dns
+            out += Action.Forward(dns)
+        }
     }
 
     private fun exitReason(code: Int) =
@@ -255,5 +281,6 @@ class VpnCore(private var enabled: Boolean) {
 
     companion object {
         const val RESTART_AFTER_MS = 60_000L
+        const val RETRY_MS = 30_000L
     }
 }

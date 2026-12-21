@@ -7,8 +7,10 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Handler
 import android.os.HandlerThread
@@ -136,11 +138,21 @@ class TincrVpnService : VpnService() {
             Action.Shutdown -> shutdown()
             is Action.Report ->
                 if (TincCtl(dir).result(TincCtl.REQ_RETRY, action.networkId) == null) {
-                    post(Event.Unsent)
+                    post(Event.Unsent(action))
                 }
+            // -2: tincd has no DNSAddress, and nothing to forward.
+            is Action.Forward -> {
+                val result = TincCtl(dir).result(TincCtl.REQ_DNS_FORWARD, *action.dns.toTypedArray())
+                Log.i(TAG, "resolvers below the VPN: ${action.dns} ($result)")
+                if (result == null) post(Event.Unsent(action))
+            }
             // tincd checks its doorbell now and says when it wants the
             // next check. Its own timer does not run while the phone sleeps.
             Action.Keepalive -> post(Event.Answer(TincCtl(dir).result(TincCtl.REQ_KEEPALIVE)))
+            is Action.SyncLater -> {
+                val launch = generation
+                handler.postDelayed({ if (launch == generation) dispatch(Event.SyncDue) }, action.millis)
+            }
             is Action.SetAlarm -> getSystemService(AlarmManager::class.java).setAndAllowWhileIdle(
                 AlarmManager.ELAPSED_REALTIME_WAKEUP,
                 SystemClock.elapsedRealtime() + action.millis,
@@ -213,7 +225,7 @@ class TincrVpnService : VpnService() {
                 post(launch, Event.Failed("tincd did not take the tun device."))
             }
         }
-        watchNetwork()
+        watchNetwork(config.dnsServers)
         return null
     }
 
@@ -235,26 +247,43 @@ class TincrVpnService : VpnService() {
             }
             .establish()
 
-    private fun watchNetwork() {
+    private fun watchNetwork(ownDns: List<String>) {
+        val underlay = Underlay(ownDns)
         val cb = object : ConnectivityManager.NetworkCallback() {
             // Follows every onAvailable since API 26, and repeats for
             // changes that do not matter here, such as signal strength.
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-                val id = Doorbell.networkId(
+                val link = Underlay.Link(
                     wifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI),
                     cellular = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR),
+                    ethernet = caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET),
+                    validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
                     operator = getSystemService(TelephonyManager::class.java)?.networkOperator,
                 )
-                // Validated: a captive portal let us through.
-                val validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-                dispatch(Event.Underlay(VpnCore.Network(network.networkHandle, id, validated)))
+                underlay.link(network.networkHandle, link)
+                picked()
             }
 
-            override fun onLost(network: Network) = dispatch(Event.Underlay(null))
+            override fun onLinkPropertiesChanged(network: Network, props: LinkProperties) {
+                underlay.resolvers(network.networkHandle, props.dnsServers)
+                picked()
+            }
+
+            override fun onLost(network: Network) {
+                underlay.lost(network.networkHandle)
+                picked()
+            }
+
+            private fun picked() {
+                val pick = underlay.pick()
+                dispatch(Event.Underlay(pick?.network, pick?.dns.orEmpty()))
+            }
         }
-        // The app is excluded from the VPN, so its default network is the
-        // one tincd's sockets use.
-        getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(cb, handler)
+        val below = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .build()
+        getSystemService(ConnectivityManager::class.java).registerNetworkCallback(below, cb, handler)
         netCallback = cb
     }
 

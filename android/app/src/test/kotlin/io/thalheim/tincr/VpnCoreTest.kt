@@ -15,6 +15,7 @@ class VpnCoreTest {
     private val parked = Event.Line("[INFO  tincd::ondemand] hub holds our doorbell")
     private val wake = Event.Line("[INFO  tincd::ondemand] Waking up: WAKE from hub")
     private val wifi = Network(1, "wifi", validated = true)
+    private val dns = listOf("192.168.1.1")
     private val off = listOf(
         Action.Publish(Phase.STOPPING),
         Action.Remember(false),
@@ -79,25 +80,37 @@ class VpnCoreTest {
     @Test
     fun networkSeenBeforeTincdIsReadyIsReportedThen() {
         val core = VpnCore(enabled = false)
-        core.run(Event.Start, Event.Underlay(wifi))
+        core.run(Event.Start, Event.Underlay(wifi, dns))
         assertEquals(
             listOf(
                 Action.Publish(Phase.ON),
                 Action.Report("wifi"),
+                Action.Forward(dns),
                 Action.Keepalive,
             ),
             core.step(ready, 0),
         )
         // Signal strength and the like.
-        assertEquals(emptyList<Action>(), core.step(Event.Underlay(wifi), 0))
+        assertEquals(emptyList<Action>(), core.step(Event.Underlay(wifi, dns), 0))
     }
 
     @Test
-    fun unsentReportGoesOutWithTheNextAlarm() {
+    fun unsentUpdatesAreSentAgain() {
         val core = running()
-        core.run(Event.Underlay(wifi), Event.Unsent)
+        core.step(Event.Underlay(wifi, dns), 0)
+        assertEquals(
+            listOf(Action.SyncLater(VpnCore.RETRY_MS)),
+            core.step(Event.Unsent(Action.Forward(dns)), 0),
+        )
+        assertEquals(listOf(Action.Forward(dns)), core.step(Event.SyncDue, 0))
+        assertEquals(emptyList<Action>(), core.step(Event.SyncDue, 0))
+        // Asleep the alarm does it, a hung tincd must not keep the CPU on.
+        core.step(parked, 0)
+        assertEquals(
+            listOf(Action.SetAlarm(540_000)),
+            core.step(Event.Unsent(Action.Report("wifi")), 0),
+        )
         assertTrue(Action.Report("wifi") in core.step(Event.Alarm, 0))
-        assertFalse(Action.Report("wifi") in core.step(Event.Alarm, 0))
     }
 
     @Test
@@ -109,6 +122,18 @@ class VpnCoreTest {
         assertTrue(Action.Report("wifi") in core.step(Event.Underlay(portal), 0))
         // The captive portal let us through: tincd may leave its backoff.
         assertTrue(Action.Report("wifi") in core.step(Event.Underlay(wifi), 0))
+    }
+
+    @Test
+    fun resolversFollowTheNetwork() {
+        val core = VpnCore(enabled = false)
+        core.step(Event.Start, 0)
+        // Also an empty list: tincd may have one from its config.
+        assertTrue(Action.Forward(emptyList()) in core.step(ready, 0))
+        core.step(Event.Underlay(wifi, dns), 0)
+        // Same network, new resolvers: no retry.
+        val other = listOf("192.168.1.2")
+        assertEquals(listOf(Action.Forward(other)), core.step(Event.Underlay(wifi, other), 0))
     }
 
     @Test
