@@ -18,7 +18,7 @@ use crate::dispatch::send_deferred_ack;
 use crate::event::TimerHandle;
 use crate::keepalive::Keepalive;
 use crate::outgoing::{OutOrigin, OutState, Outgoing, OutgoingId};
-use crate::sleeper::{Action, Answer, Ctx, Event, Sleeper, State};
+use crate::sleeper::{Action, Answer, Bell, Ctx, Event, Sleeper, State};
 
 pub(crate) struct SleeperShell {
     pub(super) machine: Sleeper<ConnId, String>,
@@ -102,9 +102,9 @@ impl Daemon {
             };
             let machine = &mut od.sleeper.machine;
             let searching = matches!(machine.state(), State::Racing { .. } | State::Asking { .. });
-            let was = machine.doorbell().map(|b| b.peer.clone());
+            let was = machine.doorbell().cloned();
             let actions = machine.step(&ctx, event);
-            self.sleeper_log(searching, was.as_deref());
+            self.sleeper_log(searching, was.as_ref());
             for action in actions {
                 self.sleeper_act(action);
             }
@@ -113,18 +113,20 @@ impl Daemon {
         self.maybe_set_write_any();
     }
 
-    fn sleeper_log(&self, searching: bool, was: Option<&str>) {
+    fn sleeper_log(&self, searching: bool, was: Option<&Bell<ConnId, String>>) {
         let Some(od) = &self.ondemand else {
             return;
         };
         let machine = &od.sleeper.machine;
-        let is = machine.doorbell().map(|b| b.peer.as_str());
+        let is = machine.doorbell();
         if was != is {
-            if let Some(peer) = was {
-                log::info!(target: LOG_TARGET, "Left the doorbell at {peer}");
+            // A front end waits for the second line, also when the
+            // doorbell moved to a new connection at the same relay.
+            if let Some(bell) = was.filter(|w| is.is_none_or(|b| b.peer != w.peer)) {
+                log::info!(target: LOG_TARGET, "Left the doorbell at {}", bell.peer);
             }
-            if let Some(peer) = is {
-                log::info!(target: LOG_TARGET, "{peer} holds our doorbell");
+            if let Some(bell) = is {
+                log::info!(target: LOG_TARGET, "{} holds our doorbell", bell.peer);
             }
             return;
         }
