@@ -37,7 +37,7 @@ class TincrVpnService : VpnService() {
     }
 
     private var tun: ParcelFileDescriptor? = null
-    private var daemon: TincdRunner? = null
+    private var daemon: Tincd? = null
     private var netCallback: ConnectivityManager.NetworkCallback? = null
     private var fdServer: TunFdServer? = null
 
@@ -114,7 +114,7 @@ class TincrVpnService : VpnService() {
         this.tun = tun
 
         val server = TunFdServer(TUN_SOCKET, tun.fileDescriptor).also { fdServer = it }
-        val runner = TincdRunner(this, config, ::onDaemonLine).also { daemon = it }
+        val runner = Tincd(this, config.dir, config.logLevel, ::onDaemonLine).also { daemon = it }
         runner.start()
         // tincd connects to @tincr-tun and receives the tun fd.
         val served = server.serveOnce(30_000) { runner.alive }

@@ -17,7 +17,7 @@ import org.junit.runner.RunWith
 class MeshTest {
     private val ctx: Context =
         InstrumentationRegistry.getInstrumentation().targetContext
-    private var gate: TincdRunner? = null
+    private var gate: Tincd? = null
 
     private fun copyAssets(from: String, to: File) {
         val assets = InstrumentationRegistry.getInstrumentation().context.assets
@@ -88,7 +88,7 @@ class MeshTest {
     @Test
     fun meshComesUp() {
         freshDirs(withPhone = true)
-        gate = TincdRunner(ctx, NetworkConfig.load(gateDir)).also { it.start() }
+        gate = Tincd(ctx, gateDir).also { it.start() }
         bringUpAndCheck()
     }
 
@@ -98,7 +98,7 @@ class MeshTest {
     fun joinThenMesh() {
         freshDirs(withPhone = false)
         File(gateDir, "hosts/phone").delete()
-        gate = TincdRunner(ctx, NetworkConfig.load(gateDir)).also { it.start() }
+        gate = Tincd(ctx, gateDir).also { it.start() }
         poll(10_000, "gate control socket") { File(gateDir, "tincd.pid").isFile }
 
         val url = tinc(gateDir, "invite", "phone").lines().first { it.startsWith("127.0.0.1:") }.trim()
@@ -146,15 +146,11 @@ class MeshTest {
     // pull the dir out from under a still running phone tincd.
     @After
     fun tearDown() {
-        val phonePid = File(phoneDir, "tincd.pid").takeIf { it.isFile }
-            ?.readText()?.split(Regex("\\s+"))?.firstOrNull()
         ctx.startService(
             Intent(ctx, TincrVpnService::class.java)
                 .setAction(TincrVpnService.ACTION_STOP)
         )
         gate?.stop()
-        if (phonePid != null) {
-            poll(10_000, "phone tincd exit") { !File("/proc/$phonePid").isDirectory }
-        }
+        poll(10_000, "phone tincd exit") { Tincd.pids().isEmpty() }
     }
 }
