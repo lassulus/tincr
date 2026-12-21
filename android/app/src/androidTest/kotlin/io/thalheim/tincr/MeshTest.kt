@@ -2,10 +2,19 @@ package io.thalheim.tincr
 
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.VpnService
+import android.os.Process
+import io.thalheim.tincr.VpnCore.Phase
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
+import java.net.Inet6Address
 import java.net.NetworkInterface
+import java.util.concurrent.CopyOnWriteArraySet
+import kotlin.concurrent.thread
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -18,6 +27,8 @@ class MeshTest {
     private val ctx: Context =
         InstrumentationRegistry.getInstrumentation().targetContext
     private var gate: Tincd? = null
+    private var echo: IcmpEcho? = null
+    private val seen = CopyOnWriteArraySet<Phase>()
 
     private fun copyAssets(from: String, to: File) {
         val assets = InstrumentationRegistry.getInstrumentation().context.assets
@@ -57,10 +68,11 @@ class MeshTest {
         val logcat = shell("logcat -d -s tincr tincr:I AndroidRuntime:E")
             .lines().takeLast(20).joinToString("\n")
         val appops = shell("appops get ${ctx.packageName} ACTIVATE_VPN")
-        val prepared = android.net.VpnService.prepare(ctx) == null
+        val prepared = VpnService.prepare(ctx) == null
         throw AssertionError(
             "timeout: $what\n$logs\n== logcat ==\n$logcat\n" +
-                "appops: $appops prepared: $prepared"
+                "appops: $appops prepared: $prepared status: ${status()} seen: $seen " +
+                "tincd: ${Tincd.pids()} tun: ${tunUp()} DNSForward: ${forwardList()}"
         )
     }
 
@@ -85,11 +97,120 @@ class MeshTest {
         return out
     }
 
+    private fun status() = TincrVpnService.status.value
+
+    private fun start() {
+        ctx.startForegroundService(Intent(ctx, TincrVpnService::class.java))
+    }
+
+    private fun stop() {
+        ctx.startService(Intent(ctx, TincrVpnService::class.java).setAction(TincrVpnService.ACTION_STOP))
+    }
+
+    private fun allowVpn() {
+        shell("appops set ${ctx.packageName} ACTIVATE_VPN allow")
+        poll(10_000, "VPN consent") { VpnService.prepare(ctx) == null }
+    }
+
+    private fun tunUp() = NetworkInterface.getNetworkInterfaces().asSequence().any { ni ->
+        ni.inetAddresses.asSequence().any { it.hostAddress == "10.243.42.42" }
+    }
+
+    private fun nothingLeft() =
+        status().phase == Phase.OFF && Tincd.pids(phoneDir).isEmpty() && !tunUp()
+
+    private fun editConf(dir: File, edit: (String) -> String) {
+        File(dir, "tinc.conf").apply { writeText(edit(readText())) }
+    }
+
     @Test
     fun meshComesUp() {
         freshDirs(withPhone = true)
+        // Like most configs, no Port. tinc's default 655 is not for apps.
+        editConf(phoneDir) { it.replace("Port = 12655\n", "") }
         gate = Tincd(ctx, gateDir).also { it.start() }
+        allowVpn()
+
+        thread(isDaemon = true) {
+            runBlocking { TincrVpnService.status.collect { seen.add(it.phase) } }
+        }
+        poll(10_000, "watching the service") { seen.isNotEmpty() }
+        // The stop arrives while tincd is still on its way up.
+        start()
+        stop()
+        poll(20_000, "nothing left of the stopped start") { Phase.STARTING in seen && nothingLeft() }
+        File(phoneDir, "tincd.log").delete()
+
         bringUpAndCheck()
+        stop()
+        poll(20_000, "nothing left after stop") { nothingLeft() }
+    }
+
+    // tincd's DNSForward list as it last printed it.
+    private fun forwardList(): List<String>? =
+        File(phoneDir, "tincd.log").takeIf { it.isFile }?.readLines()
+            ?.lastOrNull { "DNSForward: " in it && " -> " in it }
+            ?.substringAfterLast(" -> ")?.trim()?.split(' ')
+
+    // The resolvers of each network that is not a VPN, as tincd prints them.
+    @Suppress("DEPRECATION") // allNetworks: every network, not just the default
+    private fun resolversBelow(): List<List<String>> {
+        val cm = ctx.getSystemService(ConnectivityManager::class.java)
+        return cm.allNetworks.filter { n ->
+            cm.getNetworkCapabilities(n)?.let {
+                it.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    it.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            } == true
+        }.map { n ->
+            cm.getLinkProperties(n)?.dnsServers.orEmpty().filterNot { it.isLinkLocalAddress }
+                .map { if (it is Inet6Address) "[${it.hostAddress}]:53" else "${it.hostAddress}:53" }
+        }.filter { it.isNotEmpty() }
+    }
+
+    // An OnDemand phone, and a gate whose tun answers pings.
+    @Test
+    fun sleepsAndWakes() {
+        freshDirs(withPhone = true)
+        editConf(gateDir) { it.replace("DeviceType = dummy", "DeviceType = fd\nDevice = @tincr-gate-tun") }
+        // tincd answers *.mesh itself and forwards other names to the
+        // resolvers the app pushes.
+        editConf(phoneDir) { it + "OnDemand = yes\nIdleTimeout = 5\nDNSAddress = 10.243.0.53\nDNSSuffix = mesh\n" }
+        File(phoneDir, "vpn.conf").appendText("dns 10.243.0.53\ndomain mesh\n")
+        val responder = IcmpEcho("tincr-gate-tun").also { echo = it }
+        val gate = Tincd(ctx, gateDir).also { gate = it }
+        gate.start()
+        assertTrue("gate took the echo tun", responder.handOver { gate.alive })
+
+        allowVpn()
+        // For the Always-on VPN app the default network is the VPN itself.
+        shell("settings put secure always_on_vpn_app ${ctx.packageName}")
+        start()
+        poll(30_000, "asleep after start") { status().phase == Phase.ASLEEP }
+        poll(10_000, "DNSForward = resolvers of a network below the VPN, have ${resolversBelow()}") {
+            forwardList()?.let { it in resolversBelow() } == true
+        }
+
+        // Netd applies the VPN's uid routing after establish(). Until
+        // then the shell's packet leaves through wlan0.
+        poll(20_000, "shell traffic routed into the VPN") {
+            shell("ip route get 10.243.1.1").contains(" dev tun")
+        }
+        // gate.mesh resolves from hosts/gate while tincd sleeps, and the
+        // one packet has to wake it and survive until the tunnel is up.
+        val ping = shell("ping -c 1 -W 10 gate.mesh")
+        assertTrue(ping, "(10.243.1.1)" in ping && " 1 received" in ping)
+        poll(30_000, "asleep again after the idle timeout") {
+            status().phase == Phase.ASLEEP && File(phoneDir, "tincd.log").readText().contains("Waking up: ")
+        }
+
+        val pid = Tincd.pids(phoneDir).single()
+        Process.sendSignal(pid, 9)
+        // Young, it turns the VPN off. After a minute it is started again.
+        poll(20_000, "the service noticed that tincd died") {
+            val s = status()
+            val again = Tincd.pids(phoneDir).let { it.isNotEmpty() && pid !in it }
+            if (s.phase == Phase.OFF) s.error.orEmpty().startsWith("tincd exited") else again
+        }
     }
 
     // Phone side starts empty and is provisioned purely from an
@@ -117,9 +238,8 @@ class MeshTest {
     }
 
     private fun bringUpAndCheck() {
-        shell("appops set ${ctx.packageName} ACTIVATE_VPN allow")
-        poll(10_000, "VPN consent") { android.net.VpnService.prepare(ctx) == null }
-        ctx.startForegroundService(Intent(ctx, TincrVpnService::class.java))
+        allowVpn()
+        start()
 
         val phoneLog = File(phoneDir, "tincd.log")
         val gateLog = File(gateDir, "tincd.log")
@@ -132,12 +252,7 @@ class MeshTest {
         poll(30_000, "UDP path") {
             log(phoneLog).contains("UDP address of gate confirmed")
         }
-        poll(30_000, "tun device") {
-            NetworkInterface.getNetworkInterfaces().asSequence().any { ni ->
-                ni.inetAddresses.asSequence()
-                    .any { it.hostAddress == "10.243.42.42" }
-            }
-        }
+        poll(30_000, "tun device") { tunUp() }
         assertTrue(log(phoneLog).contains("Ready"))
         poll(10_000, "dump nodes over control socket") { TincCtl(phoneDir).nodes()["gate"] == true }
     }
@@ -146,11 +261,10 @@ class MeshTest {
     // pull the dir out from under a still running phone tincd.
     @After
     fun tearDown() {
-        ctx.startService(
-            Intent(ctx, TincrVpnService::class.java)
-                .setAction(TincrVpnService.ACTION_STOP)
-        )
+        shell("settings delete secure always_on_vpn_app")
+        stop()
         gate?.stop()
-        poll(10_000, "phone tincd exit") { Tincd.pids().isEmpty() }
+        echo?.close()
+        poll(20_000, "no tincd left") { status().phase == Phase.OFF && Tincd.pids().isEmpty() }
     }
 }
