@@ -270,9 +270,15 @@ fn bad_process_priority_only_warns() {
 }
 
 /// Lowering priority needs no privileges, so this exercises the real
-/// `setpriority` call.
+/// `setpriority` call. Raising it does, so a build that itself runs
+/// above nice 10 cannot test this.
 #[test]
 fn process_priority_low_sets_nice_10() {
+    let inherited = unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) };
+    if inherited > 10 {
+        eprintln!("SKIP: running at nice {inherited}");
+        return;
+    }
     let tmp = tmp!("priority-low");
     let mut node = testnode(tmp.path()).log_level("tincd=debug");
     start_with(&mut node, ["-o", "ProcessPriority = low"], |_| {});
