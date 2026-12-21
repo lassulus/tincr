@@ -22,6 +22,7 @@ use crate::outgoing::{OutOrigin, OutState, Outgoing, OutgoingId};
 use crate::packet::{ETH_P_IP, ETH_P_IPV6, ethertype};
 use crate::route_decide::RouteResult;
 use crate::sleeper::{Bell, Event};
+use crate::tcp_tunnel::below_early_drop;
 use crate::tunnel::TunnelState;
 use slotmap::SlotMap;
 use std::net::{IpAddr, SocketAddr};
@@ -332,8 +333,10 @@ impl Daemon {
     /// Whether a device packet with this route must wait. A packet to a
     /// remote owner waits for the tunnel key unless it can ride the
     /// direct meta connection (the `PACKET 17` path in
-    /// `send_sptps_packet`); an unroutable one waits only while the
-    /// first connection after waking comes up.
+    /// `send_sptps_packet`) without meeting random early drop: right
+    /// after activation that connection is full of the state dump. An
+    /// unroutable packet waits only while the first connection after
+    /// waking comes up.
     pub(super) fn must_wait(
         &self,
         result: &RouteResult<NodeId>,
@@ -346,7 +349,13 @@ impl Daemon {
                 if tunnel.is_some_and(|t| t.status.validkey) {
                     return false;
                 }
-                let direct = self.nodes.get(&to).is_some_and(|ns| ns.conn.is_some());
+                let direct = self
+                    .nodes
+                    .get(&to)
+                    .and_then(|ns| self.conns.get(ns.conn?))
+                    .is_some_and(|c| {
+                        below_early_drop(c.outbuf.live_len(), self.settings.maxoutbufsize)
+                    });
                 !(direct && len > usize::from(tunnel.map_or(0, TunnelState::minmtu)))
             }
             RouteResult::Unreachable { .. } => unroutable_ok,

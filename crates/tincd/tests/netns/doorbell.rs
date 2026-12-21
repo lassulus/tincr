@@ -36,7 +36,14 @@ fn mesh(netns: NetNs, tmp: &TmpGuard, relays: usize, alice_conf: &str) -> Mesh {
     let mut relays: Vec<Node> = (1..=relays)
         .map(|i| {
             let seed = 0xD0 + u8::try_from(i).unwrap();
-            Node::new(tmp.path(), &format!("r{i}"), seed).with_conf(quiet)
+            // A state dump far larger than `MaxOutputBufferSize`.
+            let mut dump = String::new();
+            for n in 0..500 {
+                writeln!(dump, "Subnet = 10.{}.{}.{}/32", 100 + i, n / 250, n % 250).unwrap();
+            }
+            Node::new(tmp.path(), &format!("r{i}"), seed)
+                .with_conf(quiet)
+                .with_conf(&dump)
         })
         .collect();
     for relay in &mut relays {

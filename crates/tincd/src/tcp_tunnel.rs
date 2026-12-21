@@ -78,21 +78,22 @@ pub(crate) fn parse_frame(blob: &[u8]) -> Option<(NodeId6, NodeId6, &[u8])> {
     ))
 }
 
+/// Whether [`random_early_drop`] never drops at this outbuf fill.
+#[must_use]
+pub(crate) const fn below_early_drop(outbuf_len: usize, max: usize) -> bool {
+    // max of 0 or 1: no gating at all.
+    max / 2 == 0 || outbuf_len <= max / 2
+}
+
 /// Random early drop for the TCP fallback: above half of `max` outbuf fill,
 /// drop with probability rising linearly to 1 at full. `true` = drop.
 /// `next_u32() % half` has negligible bias for a congestion heuristic.
 #[must_use]
 pub(crate) fn random_early_drop<R: Rng>(outbuf_len: usize, max: usize, rng: &mut R) -> bool {
-    // Degenerate config: max == 0 or max == 1 → half == 0. C would
-    // call prng(0); our `% 0` would panic. Never drop instead — a
-    // zero/tiny outbuf cap means "don't bother gating".
+    if below_early_drop(outbuf_len, max) {
+        return false;
+    }
     let half = max / 2;
-    if half == 0 {
-        return false;
-    }
-    if outbuf_len <= half {
-        return false;
-    }
     // `as` cast is fine: outbuf max is a config int (kB-range), and
     // even a pathological multi-GB outbuf overflowing u32 just
     // saturates the drop probability — which is what you'd want.
