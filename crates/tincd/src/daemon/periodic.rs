@@ -90,12 +90,9 @@ impl Daemon {
                 continue;
             }
 
+            // As in C, a control connection has no timeout. It is a unix
+            // socket, so a client that is gone shows as EOF.
             if conn.control {
-                // `id_control` sets last_ping_time = now+1h; pcap/log writes
-                // refresh it. Past that window the client is gone — reap.
-                if stale > pingtimeout {
-                    self.terminate(id);
-                }
                 continue;
             }
 

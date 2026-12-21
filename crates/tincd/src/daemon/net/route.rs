@@ -1,7 +1,6 @@
 use super::super::{ConnId, Daemon, ForwardingMode, RoutingMode, TimerWhat};
 
 use std::net::IpAddr;
-use std::time::Duration;
 
 use crate::route_decide::{self, RouteResult, TtlResult, route};
 use crate::tunnel::MTU;
@@ -113,7 +112,6 @@ impl Daemon {
     /// dropped subscriber clears the gate on the next packet without `terminate()`
     /// knowing. Debug-only hot path; unarmed cost is one branch.
     fn send_pcap(&mut self, data: &[u8]) -> bool {
-        let now = self.timers.now();
         let mut nw = false;
         let mut still_armed = false;
         for (_, conn) in &mut self.conns {
@@ -121,8 +119,6 @@ impl Daemon {
                 continue;
             }
             still_armed = true;
-            // Refresh idle-reap window while we're actively streaming.
-            conn.last_ping_time = now + Duration::from_hours(1);
 
             // snaplen=0 → no clip.
             let snap = usize::from(conn.pcap_snaplen);

@@ -109,13 +109,7 @@ fn id_control_rejected_on_non_unix_conn() {
     c.is_unix_ctl = false;
     let cookie = "a".repeat(64);
     let line = format!("0 ^{cookie} 0");
-    let r = handle_id(
-        &mut c,
-        line.as_bytes(),
-        &mkctx(&cookie),
-        Instant::now(),
-        &mut os_rng(),
-    );
+    let r = handle_id(&mut c, line.as_bytes(), &mkctx(&cookie), &mut os_rng());
     assert!(matches!(r, Err(DispatchError::BadId(_))), "got {r:?}");
     assert!(!c.control);
     assert!(c.outbuf.is_empty());
@@ -126,7 +120,7 @@ fn id_invitation_rejected_on_outgoing_conn() {
     let mut c = mkconn();
     c.role = Role::Initiator;
     let line = b"0 ?AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA 17.7";
-    let r = handle_id(&mut c, line, &mkctx("x"), Instant::now(), &mut os_rng());
+    let r = handle_id(&mut c, line, &mkctx("x"), &mut os_rng());
     assert!(matches!(r, Err(DispatchError::BadId(_))), "got {r:?}");
     assert!(c.outbuf.is_empty());
 }
@@ -138,13 +132,7 @@ fn id_cookie_mismatch() {
     let bad = "b".repeat(64);
     let line = format!("0 ^{bad} 0");
 
-    let r = handle_id(
-        &mut c,
-        line.as_bytes(),
-        &mkctx(&cookie),
-        Instant::now(),
-        &mut os_rng(),
-    );
+    let r = handle_id(&mut c, line.as_bytes(), &mkctx(&cookie), &mut os_rng());
     assert!(matches!(r, Err(DispatchError::BadId(_))));
     // No state change on failure.
     assert!(!c.control);
@@ -170,7 +158,7 @@ fn id_early_rejects() {
     ];
     for (i, (line, label)) in cases.iter().enumerate() {
         let mut c = mkconn();
-        let r = handle_id(&mut c, line, &mkctx("x"), Instant::now(), &mut os_rng());
+        let r = handle_id(&mut c, line, &mkctx("x"), &mut os_rng());
         assert!(
             matches!(r, Err(DispatchError::BadId(_))),
             "case {i} ({label}): {line:?} → {r:?}"
@@ -238,7 +226,7 @@ fn id_peer_major_mismatch() {
     let ctx = peer_ctx(&setup, &mykey, &cookie);
 
     // 18.7 — major 18, we're 17.
-    let r = handle_id(&mut c, b"0 alice 18.7", &ctx, Instant::now(), &mut os_rng());
+    let r = handle_id(&mut c, b"0 alice 18.7", &ctx, &mut os_rng());
     assert!(matches!(r, Err(DispatchError::BadId(_))));
     // Name set before version check.
     assert_eq!(c.name, "alice");
@@ -256,7 +244,7 @@ fn id_peer_unknown_identity() {
     let cookie = "a".repeat(64);
     let ctx = peer_ctx(&setup, &mykey, &cookie);
 
-    let r = handle_id(&mut c, b"0 alice 17.7", &ctx, Instant::now(), &mut os_rng());
+    let r = handle_id(&mut c, b"0 alice 17.7", &ctx, &mut os_rng());
     let Err(DispatchError::BadId(msg)) = r else {
         panic!("expected BadId, got {r:?}");
     };
@@ -277,7 +265,7 @@ fn id_peer_rollback_rejected() {
     let cookie = "a".repeat(64);
     let ctx = peer_ctx(&setup, &mykey, &cookie);
 
-    let r = handle_id(&mut c, b"0 alice 17.0", &ctx, Instant::now(), &mut os_rng());
+    let r = handle_id(&mut c, b"0 alice 17.0", &ctx, &mut os_rng());
     let Err(DispatchError::BadId(msg)) = r else {
         panic!("expected BadId, got {r:?}");
     };
@@ -285,7 +273,7 @@ fn id_peer_rollback_rejected() {
 
     // minor=1: C would `send_metakey`. STRICTER reject.
     let mut c = mkconn();
-    let r = handle_id(&mut c, b"0 alice 17.1", &ctx, Instant::now(), &mut os_rng());
+    let r = handle_id(&mut c, b"0 alice 17.1", &ctx, &mut os_rng());
     assert!(matches!(r, Err(DispatchError::BadId(_))));
 }
 
@@ -301,7 +289,7 @@ fn id_peer_no_dot_minor_zero() {
     let cookie = "a".repeat(64);
     let ctx = peer_ctx(&setup, &mykey, &cookie);
 
-    let r = handle_id(&mut c, b"0 alice 17", &ctx, Instant::now(), &mut os_rng());
+    let r = handle_id(&mut c, b"0 alice 17", &ctx, &mut os_rng());
     let Err(DispatchError::BadId(msg)) = r else {
         panic!("expected BadId, got {r:?}");
     };
@@ -332,13 +320,7 @@ fn id_invitation_bad_throwaway() {
     };
 
     // Too short (32 bytes b64 → 43 chars; this is 7).
-    let r = handle_id(
-        &mut c,
-        b"0 ?garbage 17.7",
-        &ctx,
-        Instant::now(),
-        &mut os_rng(),
-    );
+    let r = handle_id(&mut c, b"0 ?garbage 17.7", &ctx, &mut os_rng());
     assert!(matches!(r, Err(DispatchError::BadId(_))));
     assert!(c.sptps.is_none());
     assert!(c.outbuf.is_empty());
@@ -392,20 +374,6 @@ fn check_id_security() {
     assert!(!check_id("a b")); // would break token split
     assert!(!check_id(""));
     assert!(!check_id("^abc")); // control sigil
-}
-
-/// `last_ping_time = now + 3600` exempts
-/// control conns from ping sweep.
-#[test]
-fn id_bumps_ping_time() {
-    let mut c = mkconn();
-    let now = Instant::now();
-    let cookie = "a".repeat(64);
-    let line = format!("0 ^{cookie} 0");
-
-    handle_id(&mut c, line.as_bytes(), &mkctx(&cookie), now, &mut os_rng()).unwrap();
-
-    assert!(c.last_ping_time > now + std::time::Duration::from_mins(50));
 }
 
 // handle_control.
@@ -910,8 +878,7 @@ fn pump(src: &mut Connection, dst: &mut Connection, ctx: &IdCtx<'_>) -> usize {
         FeedResult::Data => {
             if let Some(r) = dst.inbuf.read_line() {
                 let line = dst.inbuf.bytes_raw()[r].to_vec();
-                let Result::Ok(IdOk::Peer { init, .. }) =
-                    handle_id(dst, &line, ctx, Instant::now(), &mut os_rng())
+                let Result::Ok(IdOk::Peer { init, .. }) = handle_id(dst, &line, ctx, &mut os_rng())
                 else {
                     panic!("ID rejected: {}", String::from_utf8_lossy(&line));
                 };
