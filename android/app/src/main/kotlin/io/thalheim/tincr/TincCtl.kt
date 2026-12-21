@@ -13,18 +13,22 @@ class TincCtl(private val dir: File) {
         const val REQ_STOP = 0
         const val REQ_DUMP_NODES = 3
         const val REQ_RETRY = 10
+        const val REQ_DNS_FORWARD = 17
         const val REQ_KEEPALIVE = 18
+
+        // A stuck tincd must not hold the caller's thread for good.
+        private const val TIMEOUT_MS = 5_000
     }
 
     private fun cookie(): String? =
         File(dir, "tincd.pid").takeIf { it.isFile }
             ?.readText()?.split(Regex("\\s+"))?.getOrNull(1)
 
-    fun request(req: Int, arg: String = ""): Boolean = result(req, arg) == 0
+    fun request(req: Int, vararg args: String): Boolean = result(req, *args) == 0
 
     // The number in the ack, null if tincd did not answer.
-    fun result(req: Int, arg: String = ""): Int? =
-        converse(req, arg)?.lastOrNull()?.split(' ')?.getOrNull(2)?.toIntOrNull()
+    fun result(req: Int, vararg args: String): Int? =
+        converse(req, *args)?.lastOrNull()?.split(' ')?.getOrNull(2)?.toIntOrNull()
 
     // Node name -> reachable, from `dump nodes` (status bit 4).
     fun nodes(): Map<String, Boolean> = converse(REQ_DUMP_NODES).orEmpty()
@@ -33,7 +37,7 @@ class TincCtl(private val dir: File) {
         .associate { it[2] to ((it[12].toIntOrNull(16) ?: 0) and 0x10 != 0) }
 
     // Lines up to and including the `18 <req> ...` terminator.
-    private fun converse(req: Int, arg: String = ""): List<String>? {
+    private fun converse(req: Int, vararg args: String): List<String>? {
         val cookie = cookie() ?: return null
         return try {
             LocalSocket().use { sock ->
@@ -43,11 +47,13 @@ class TincCtl(private val dir: File) {
                         LocalSocketAddress.Namespace.FILESYSTEM,
                     )
                 )
+                sock.soTimeout = TIMEOUT_MS
                 val r = BufferedReader(InputStreamReader(sock.inputStream))
                 sock.outputStream.write("0 ^$cookie 0\n".toByteArray())
                 r.readLine() ?: return null
                 r.readLine() ?: return null
-                sock.outputStream.write("18 $req $arg".trimEnd().plus("\n").toByteArray())
+                val line = (listOf("18", "$req") + args.filter { it.isNotEmpty() }).joinToString(" ", postfix = "\n")
+                sock.outputStream.write(line.toByteArray())
                 val out = mutableListOf<String>()
                 while (true) {
                     val line = r.readLine() ?: return null
