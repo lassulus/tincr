@@ -11,10 +11,12 @@ import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import io.thalheim.tincr.VpnCore.Phase
 import io.thalheim.tincr.ui.AdvancedScreen
 import io.thalheim.tincr.ui.Device
 import io.thalheim.tincr.ui.HomeState
@@ -39,6 +41,7 @@ class MainActivity : ComponentActivity() {
 
     // Set by a `tinc://` deep link or a QR scan, consumed by the join screen.
     private var pendingLink by mutableStateOf<String?>(null)
+    private var shown by mutableStateOf(false)
     private val scan = registerForActivityResult(ScanContract()) { r ->
         r.contents?.let { pendingLink = it }
     }
@@ -53,12 +56,23 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        shown = true
+    }
+
+    override fun onPause() {
+        shown = false
+        super.onPause()
+    }
+
     @Composable
     private fun App() {
         var tab by remember { mutableStateOf(Tab.Home) }
         var advanced by remember { mutableStateOf(false) }
         var log by remember { mutableStateOf("") }
-        var state by remember { mutableStateOf(homeState(emptyMap(), false)) }
+        val status by TincrVpnService.status.collectAsState()
+        var nodes by remember { mutableStateOf(emptyMap<String, Boolean>()) }
         var joined by remember { mutableStateOf(File(netDir, "tinc.conf").isFile) }
         var joining by remember { mutableStateOf(false) }
         var joinLink by remember { mutableStateOf("") }
@@ -72,18 +86,23 @@ class MainActivity : ComponentActivity() {
         var joinBusy by remember { mutableStateOf(false) }
         var joinError by remember { mutableStateOf<String?>(null) }
         val scope = rememberCoroutineScope()
-        LaunchedEffect(Unit) {
-            while (true) {
-                val running = running()
-                val (nodes, tail) = withContext(Dispatchers.IO) {
-                    (if (running) TincCtl(netDir).nodes() else emptyMap()) to
-                        DaemonLog(netDir).tail(200)
-                }
-                state = homeState(nodes, running)
-                log = tail
-                delay(1000)
+        // Every request makes tincd run, so ask only while someone looks
+        // and the answer can change.
+        LaunchedEffect(status.phase, shown) {
+            if (status.phase != Phase.ON) nodes = emptyMap()
+            while (shown) {
+                if (status.phase != Phase.ON) break
+                nodes = withContext(Dispatchers.IO) { TincCtl(netDir).nodes() }
+                delay(pollDelayMillis(status.phase, anyPeer(nodes)) ?: break)
             }
         }
+        LaunchedEffect(advanced, shown) {
+            while (advanced && shown) {
+                log = withContext(Dispatchers.IO) { DaemonLog(netDir).tail(200) }
+                delay(2000)
+            }
+        }
+        val state = remember(status, nodes, joined) { homeState(status, nodes) }
         if (!joined && joining) {
             BackHandler(!joinBusy) { joining = false }
             JoinScreen(
@@ -114,28 +133,39 @@ class MainActivity : ComponentActivity() {
         }
         MainScreen(
             state, tab, onTab = { tab = it },
-            onToggle = { if (running()) stop() else prepareAndStart() },
-            onHelpReport = { sendHelpReport(log) },
+            // Stopping shows as off, so a tap then means on.
+            onToggle = {
+                if (status.phase == Phase.OFF || status.phase == Phase.STOPPING) prepareAndStart() else stop()
+            },
+            onHelpReport = { sendHelpReport(DaemonLog(netDir).tail(200)) },
             onSettings = { advanced = true },
         )
     }
 
+    private fun anyPeer(nodes: Map<String, Boolean>): Boolean {
+        val self = TincConf.name(netDir)
+        return nodes.any { (name, online) -> online && name != self }
+    }
+
     // Connected once any peer is reachable, so the ring does not turn
     // green on a daemon that is up but alone.
-    private fun homeState(nodes: Map<String, Boolean>, running: Boolean): HomeState {
+    private fun homeState(status: VpnStatus, nodes: Map<String, Boolean>): HomeState {
         val cfg = NetworkConfig.load(netDir)
         val self = cfg.name
         val devices = cfg.hosts.map { Device(it, "", online = nodes[it] == true, self = it == self) }
-        val anyPeer = devices.any { it.online && !it.self }
+        val link = when (status.phase) {
+            Phase.OFF, Phase.STOPPING -> Link.Off
+            Phase.STARTING -> Link.Connecting
+            Phase.ASLEEP -> Link.Sleeping
+            Phase.ON -> if (anyPeer(nodes)) Link.Connected else Link.Connecting
+        }
         return HomeState(
             network = cfg.network ?: "tincr",
-            link = if (!running) Link.Off else if (anyPeer) Link.Connected else Link.Connecting,
+            link = link,
             devices = devices,
             inviter = cfg.inviter ?: "the person who invited you",
         )
     }
-
-    private fun running() = TincrVpnService.status.value.phase != VpnCore.Phase.OFF
 
     private fun scanQr() {
         scan.launch(

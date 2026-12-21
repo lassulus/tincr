@@ -30,6 +30,15 @@ class VpnCoreTest {
     private fun running() = VpnCore(enabled = false).apply { run(Event.Start, ready) }
 
     @Test
+    fun uiPollsOnlyWhileTheAnswerCanChange() {
+        assertEquals(1_000L, pollDelayMillis(Phase.ON, connected = false))
+        assertEquals(15_000L, pollDelayMillis(Phase.ON, connected = true))
+        for (phase in Phase.entries - Phase.ON) {
+            assertEquals(null, pollDelayMillis(phase, connected = true))
+        }
+    }
+
+    @Test
     fun startLaunchesAndRemembers() {
         assertEquals(
             listOf(Action.Remember(true), Action.Publish(Phase.STARTING), Action.Launch),

@@ -2,6 +2,14 @@ package io.thalheim.tincr
 
 import io.thalheim.tincr.WakeLocks.Purpose
 
+// Milliseconds until the UI asks tincd for its nodes again, null for not
+// at all. Asleep and off nobody is reachable, and connected little changes.
+fun pollDelayMillis(phase: VpnCore.Phase, connected: Boolean): Long? = when {
+    phase != VpnCore.Phase.ON -> null
+    connected -> 15_000
+    else -> 1_000
+}
+
 // The one owner of the VPN service's state. TincrVpnService feeds every
 // event to step() on one thread and carries out the actions it returns.
 // `enabled` is the user's wish as it was stored when the process started.

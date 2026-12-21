@@ -1,6 +1,7 @@
 package io.thalheim.tincr.ui
 
-enum class Link { Connected, Connecting, Off }
+// Sleeping: tincd is idle and wakes with the first packet for the network.
+enum class Link { Connected, Connecting, Sleeping, Off }
 
 // Degraded states are phrased as instructions, never diagnoses.
 enum class Notice(val title: String, val body: String) {

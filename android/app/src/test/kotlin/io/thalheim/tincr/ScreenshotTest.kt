@@ -60,6 +60,9 @@ class ScreenshotTest {
     @Test fun homeConnected() = shot("2_home_connected") { main(family, Tab.Home) }
     @Test fun homeOff() = shot("2_home_off") { main(family.copy(link = Link.Off), Tab.Home) }
     @Test fun homeConnecting() = shot("2_home_connecting") { main(family.copy(link = Link.Connecting), Tab.Home) }
+    @Test fun homeSleeping() = shot("2_home_sleeping") {
+        main(family.copy(link = Link.Sleeping, devices = family.devices.map { it.copy(online = false) }), Tab.Home)
+    }
     @Test fun devices() = shot("3_devices") { main(family, Tab.Devices) }
     @Test fun devicesNoInternet() =
         shot("3_devices_no_internet") { main(family.copy(notice = Notice.NoInternet), Tab.Devices) }

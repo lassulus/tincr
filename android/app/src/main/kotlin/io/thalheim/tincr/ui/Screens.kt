@@ -166,6 +166,7 @@ private fun HomeTab(state: HomeState, onToggle: () -> Unit, onDevices: () -> Uni
     val (ring, soft, word) = when (state.link) {
         Link.Connected -> Triple(Palette.green, Palette.greenSoft, "CONNECTED")
         Link.Connecting -> Triple(Palette.blue, Palette.blueSoft, "CONNECTING")
+        Link.Sleeping -> Triple(Palette.green, Palette.greenSoft, "READY")
         Link.Off -> Triple(Palette.grey, Palette.greySoft, "OFF")
     }
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -198,6 +199,8 @@ private fun HomeTab(state: HomeState, onToggle: () -> Unit, onDevices: () -> Uni
             Link.Connected -> "You’re connected" to
                 "Your family’s devices can be reached.\nEverything else works as usual."
             Link.Connecting -> "Connecting…" to "This usually takes a few seconds."
+            Link.Sleeping -> "Ready" to
+                "Saving battery. Your family’s devices are\nreached as soon as you need them."
             Link.Off -> "Not connected" to "Tap the button to connect."
         }
         Text(headline, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
