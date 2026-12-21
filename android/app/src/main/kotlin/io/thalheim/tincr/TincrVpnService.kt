@@ -15,6 +15,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.telephony.TelephonyManager
 import android.util.Log
+import io.thalheim.tincr.WakeLocks.Purpose
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
@@ -60,6 +61,20 @@ class TincrVpnService : VpnService() {
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "tincr:wake")
             .apply { setReferenceCounted(false) }
     }
+    private val locks = WakeLocks()
+
+    private fun hold(purpose: Purpose, millis: Long) = synchronized(locks) {
+        need(locks.hold(purpose, millis, SystemClock.elapsedRealtime()))
+    }
+
+    private fun release(purpose: Purpose) = synchronized(locks) {
+        need(locks.release(purpose, SystemClock.elapsedRealtime()))
+    }
+
+    private fun need(millis: Long) {
+        if (millis > 0) wakeLock.acquire(millis) else if (wakeLock.isHeld) wakeLock.release()
+    }
+
     private val keepaliveAlarm by lazy {
         PendingIntent.getService(
             this, 1,
@@ -85,7 +100,7 @@ class TincrVpnService : VpnService() {
                 return START_NOT_STICKY
             }
             // The alarm only holds the CPU until this returns.
-            if (!wakeLock.isHeld) wakeLock.acquire(Doorbell.CHECK_LOCK_MS)
+            hold(Purpose.CHECK, Doorbell.CHECK_LOCK_MS)
             later { keepalive() }
             return START_STICKY
         }
@@ -136,16 +151,16 @@ class TincrVpnService : VpnService() {
     private fun onDaemonLine(line: String) {
         when (Doorbell.event(line)) {
             Doorbell.Event.WAKE, Doorbell.Event.SLEEP ->
-                wakeLock.acquire(Doorbell.EXCHANGE_LOCK_MS)
+                hold(Purpose.EXCHANGE, Doorbell.EXCHANGE_LOCK_MS)
             // tincd has a new check or search planned: the alarm follows.
             Doorbell.Event.PARKED -> later {
                 keepalive()
-                if (wakeLock.isHeld) wakeLock.release()
+                release(Purpose.EXCHANGE)
             }
             // Not REQ_KEEPALIVE: it would start the next search at once.
             Doorbell.Event.NO_DOORBELL -> {
                 setAlarm(Doorbell.ALARM_FLOOR_SECS * 1000L)
-                if (wakeLock.isHeld) wakeLock.release()
+                release(Purpose.EXCHANGE)
             }
             null -> {}
         }
@@ -234,7 +249,7 @@ class TincrVpnService : VpnService() {
             private fun retry(id: String) {
                 // Asleep, tincd moves its doorbell and logs nothing that
                 // takes the lock.
-                wakeLock.acquire(Doorbell.EXCHANGE_LOCK_MS)
+                hold(Purpose.NETWORK, Doorbell.EXCHANGE_LOCK_MS)
                 later {
                     // Not up yet: the next callback sends it again.
                     if (TincCtl(config.dir).result(TincCtl.REQ_RETRY, id) == null) last = null
@@ -253,7 +268,10 @@ class TincrVpnService : VpnService() {
             confDir = null
             getSystemService(AlarmManager::class.java).cancel(keepaliveAlarm)
         }
-        if (wakeLock.isHeld) wakeLock.release()
+        synchronized(locks) {
+            locks.clear()
+            if (wakeLock.isHeld) wakeLock.release()
+        }
         fdServer?.close()
         fdServer = null
         netCallback?.let {
