@@ -30,6 +30,9 @@ class VpnCore(private var enabled: Boolean) {
         data object Destroyed : Event
         data object Alarm : Event
 
+        // The user is back in the app and may have changed VPN settings.
+        data object Refresh : Event
+
         // Something on the way up did not work.
         data class Failed(val reason: String) : Event
         // `dns`: the resolvers of that network.
@@ -124,6 +127,7 @@ class VpnCore(private var enabled: Boolean) {
             // An alarm outlives the process that set it. It may bring
             // the VPN back, but never one the user turned off.
             Event.Resume, Event.Alarm -> if (enabled) launch(out) else out += Action.Finish
+            Event.Refresh -> out += Action.Finish
             Event.Stop, Event.Revoked -> stop(null, out)
             is Event.Failed -> stop(event.reason, out)
             Event.Destroyed -> state = State.Dead
@@ -194,7 +198,7 @@ class VpnCore(private var enabled: Boolean) {
                 else Action.SyncLater(RETRY_MS)
             }
             Event.SyncDue -> sync(out)
-            Event.Start, Event.Resume ->
+            Event.Start, Event.Resume, Event.Refresh ->
                 out += Action.Publish(if (asleep) Phase.ASLEEP else Phase.ON)
             // A tincd that ran for a while gets another try. One that
             // dies young would die again.

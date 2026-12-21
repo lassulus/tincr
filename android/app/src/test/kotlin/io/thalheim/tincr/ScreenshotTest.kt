@@ -50,7 +50,7 @@ class ScreenshotTest {
 
     @Composable
     private fun main(state: HomeState, tab: Tab) =
-        MainScreen(state, tab, onTab = {}, onToggle = {}, onHelpReport = {}, onSettings = {})
+        MainScreen(state, tab, onTab = {}, onToggle = {}, onHelpReport = {}, onSettings = {}, onVpnSettings = {})
 
     @Test fun onboarding() = shot("1_onboarding") { OnboardingScreen({}, {}) }
     @Test fun join() = shot("1_join") { JoinScreen("tinc://join/example.org/" + "x".repeat(48), {}, false, null, {}, {}) }
@@ -68,6 +68,13 @@ class ScreenshotTest {
         shot("3_devices_no_internet") { main(family.copy(notice = Notice.NoInternet), Tab.Devices) }
     @Test fun homeNewPhone() =
         shot("2_home_new_phone") { main(family.copy(link = Link.Off, notice = Notice.NewPhone), Tab.Home) }
+    @Test fun homeLockdown() = shot("2_home_lockdown") { main(family.copy(notice = Notice.Lockdown), Tab.Home) }
+    @Test fun homeDenied() =
+        shot("2_home_denied") { main(family.copy(link = Link.Off, notice = Notice.Denied), Tab.Home) }
+    @Test fun homeStopped() = shot("2_home_stopped") {
+        val notice = Notice.stopped("tincd exited (1): [ERROR tincd] Can't bind to 0.0.0.0 port 655")
+        main(family.copy(link = Link.Off, notice = notice), Tab.Home)
+    }
     @Test fun help() = shot("4_help") { main(family, Tab.Help) }
     @Test fun advanced() = shot("5_advanced") {
         AdvancedScreen("tincd 0.1.0 starting\nListening on 0.0.0.0 port 12655\nConnected to gate", onBack = {})

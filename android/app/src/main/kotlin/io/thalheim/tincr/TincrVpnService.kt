@@ -12,6 +12,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.VpnService
+import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.ParcelFileDescriptor
@@ -32,6 +33,8 @@ data class VpnStatus(
     val phase: VpnCore.Phase = VpnCore.Phase.OFF,
     // Why the VPN went off by itself.
     val error: String? = null,
+    // Always-on with "Block connections without VPN".
+    val lockdown: Boolean = false,
 )
 
 // Turns what Android and tincd do into events for VpnCore and carries
@@ -39,6 +42,7 @@ data class VpnStatus(
 class TincrVpnService : VpnService() {
     companion object {
         const val ACTION_STOP = "io.thalheim.tincr.STOP"
+        const val ACTION_REFRESH = "io.github.tincr.REFRESH"
         const val ACTION_KEEPALIVE = "io.thalheim.tincr.KEEPALIVE"
         private const val TAG = "tincr"
         private const val CHANNEL = "tincr-vpn"
@@ -96,6 +100,7 @@ class TincrVpnService : VpnService() {
         val event = when {
             intent == null -> Event.Resume
             intent.action == ACTION_STOP -> Event.Stop
+            intent.action == ACTION_REFRESH -> Event.Refresh
             intent.action == ACTION_KEEPALIVE -> {
                 // The alarm only holds the CPU until this returns.
                 hold(Purpose.CHECK, Doorbell.CHECK_LOCK_MS)
@@ -163,7 +168,12 @@ class TincrVpnService : VpnService() {
                 need(locks.release(action.purpose, SystemClock.elapsedRealtime()))
             }
             is Action.Remember -> prefs.edit().putBoolean(ENABLED, action.enabled).commit()
-            is Action.Publish -> published.value = VpnStatus(action.phase, action.error)
+            // Only a running service can ask about lockdown.
+            is Action.Publish -> {
+                val up = action.phase == VpnCore.Phase.ON || action.phase == VpnCore.Phase.ASLEEP
+                val lockdown = up && Build.VERSION.SDK_INT >= 29 && isLockdownEnabled
+                published.value = VpnStatus(action.phase, action.error, lockdown)
+            }
             Action.Finish -> {
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf(seenStartId)

@@ -130,6 +130,7 @@ fun MainScreen(
     onToggle: () -> Unit,
     onHelpReport: () -> Unit,
     onSettings: () -> Unit,
+    onVpnSettings: () -> Unit,
 ) {
     Scaffold(
         containerColor = Palette.bg,
@@ -153,8 +154,8 @@ fun MainScreen(
     ) { pad ->
         Box(Modifier.padding(pad).padding(horizontal = 20.dp).fillMaxSize()) {
             when (tab) {
-                Tab.Home -> HomeTab(state, onToggle, { onTab(Tab.Devices) }, onSettings)
-                Tab.Devices -> DevicesTab(state, onHelpReport)
+                Tab.Home -> HomeTab(state, onToggle, { onTab(Tab.Devices) }, onSettings, onVpnSettings)
+                Tab.Devices -> DevicesTab(state, onHelpReport, onVpnSettings)
                 Tab.Help -> HelpTab(state, onHelpReport)
             }
         }
@@ -162,7 +163,13 @@ fun MainScreen(
 }
 
 @Composable
-private fun HomeTab(state: HomeState, onToggle: () -> Unit, onDevices: () -> Unit, onSettings: () -> Unit) {
+private fun HomeTab(
+    state: HomeState,
+    onToggle: () -> Unit,
+    onDevices: () -> Unit,
+    onSettings: () -> Unit,
+    onVpnSettings: () -> Unit,
+) {
     val (ring, soft, word) = when (state.link) {
         Link.Connected -> Triple(Palette.green, Palette.greenSoft, "CONNECTED")
         Link.Connecting -> Triple(Palette.blue, Palette.blueSoft, "CONNECTING")
@@ -180,7 +187,7 @@ private fun HomeTab(state: HomeState, onToggle: () -> Unit, onDevices: () -> Uni
                 modifier = Modifier.size(28.dp).clickable(role = Role.Button, onClick = onSettings),
             )
         }
-        state.notice?.let { NoticeBanner(it) }
+        state.notice?.let { NoticeBanner(it, onVpnSettings) }
         Spacer(Modifier.height(40.dp))
         Box(
             Modifier.size(190.dp).clip(CircleShape).background(soft)
@@ -223,10 +230,10 @@ private fun HomeTab(state: HomeState, onToggle: () -> Unit, onDevices: () -> Uni
 }
 
 @Composable
-private fun DevicesTab(state: HomeState, onHelpReport: () -> Unit) {
+private fun DevicesTab(state: HomeState, onHelpReport: () -> Unit, onVpnSettings: () -> Unit) {
     Column(Modifier.fillMaxSize()) {
         Text("Devices", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 18.dp))
-        state.notice?.let { NoticeBanner(it) }
+        state.notice?.let { NoticeBanner(it, onVpnSettings) }
         Spacer(Modifier.height(20.dp))
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             state.devices.forEach { DeviceRow(it) }
@@ -271,13 +278,19 @@ private fun DeviceRow(d: Device) {
 }
 
 @Composable
-private fun NoticeBanner(n: Notice) {
+private fun NoticeBanner(n: Notice, onVpnSettings: () -> Unit) {
     Column(
         Modifier.padding(top = 16.dp).fillMaxWidth()
             .clip(RoundedCornerShape(14.dp)).background(Palette.amberSoft).padding(14.dp),
     ) {
         Text(n.title, color = Palette.amberInk, fontSize = 15.sp, fontWeight = FontWeight.Bold)
         Text(n.body, color = Palette.amberInk.copy(alpha = .85f), fontSize = 14.sp)
+        if (n.vpnSettings) {
+            Text(
+                "Open VPN settings", color = Palette.blue, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(top = 8.dp).clickable(role = Role.Button, onClick = onVpnSettings),
+            )
+        }
     }
 }
 

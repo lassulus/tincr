@@ -3,6 +3,7 @@ package io.thalheim.tincr
 import android.content.Intent
 import android.net.VpnService
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -23,6 +24,7 @@ import io.thalheim.tincr.ui.HomeState
 import io.thalheim.tincr.ui.JoinScreen
 import io.thalheim.tincr.ui.Link
 import io.thalheim.tincr.ui.MainScreen
+import io.thalheim.tincr.ui.Notice
 import io.thalheim.tincr.ui.OnboardingScreen
 import io.thalheim.tincr.ui.Tab
 import io.thalheim.tincr.ui.TincrTheme
@@ -35,9 +37,14 @@ import java.io.File
 
 class MainActivity : ComponentActivity() {
     private val netDir get() = File(filesDir, "networks/default")
-    private val consent = registerForActivityResult(StartActivityForResult()) {
-        if (it.resultCode == RESULT_OK) startVpn()
-    }
+
+    // Answered in onResume, which follows: until then the app may still
+    // count as in the background, where a foreground service cannot start.
+    private var consentAnswered = false
+    private val consent = registerForActivityResult(StartActivityForResult()) { consentAnswered = true }
+
+    // What kept the VPN from starting before the service ran.
+    private var refusal by mutableStateOf<Notice?>(null)
 
     // Set by a `tinc://` deep link or a QR scan, consumed by the join screen.
     private var pendingLink by mutableStateOf<String?>(null)
@@ -59,6 +66,16 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         shown = true
+        // Android does not report a change of the lockdown setting.
+        when (TincrVpnService.status.value.phase) {
+            Phase.ON, Phase.ASLEEP -> tell(TincrVpnService.ACTION_REFRESH)
+            else -> {}
+        }
+        if (consentAnswered) {
+            consentAnswered = false
+            // The grant decides, not the result code.
+            if (VpnService.prepare(this) == null) startVpn() else refusal = Notice.Denied
+        }
     }
 
     override fun onPause() {
@@ -102,7 +119,7 @@ class MainActivity : ComponentActivity() {
                 delay(2000)
             }
         }
-        val state = remember(status, nodes, joined) { homeState(status, nodes) }
+        val state = remember(status, nodes, joined, refusal) { homeState(status, nodes) }
         if (!joined && joining) {
             BackHandler(!joinBusy) { joining = false }
             JoinScreen(
@@ -139,6 +156,7 @@ class MainActivity : ComponentActivity() {
             },
             onHelpReport = { sendHelpReport(DaemonLog(netDir).tail(200)) },
             onSettings = { advanced = true },
+            onVpnSettings = { startActivity(Intent(Settings.ACTION_VPN_SETTINGS)) },
         )
     }
 
@@ -164,6 +182,11 @@ class MainActivity : ComponentActivity() {
             link = link,
             devices = devices,
             inviter = cfg.inviter ?: "the person who invited you",
+            notice = when {
+                status.lockdown -> Notice.Lockdown
+                status.phase != Phase.OFF -> null
+                else -> refusal ?: status.error?.let(Notice::stopped)
+            },
         )
     }
 
@@ -181,16 +204,23 @@ class MainActivity : ComponentActivity() {
         startActivity(Intent.createChooser(send, "Send help report"))
     }
 
-    private fun stop() {
-        startService(Intent(this, TincrVpnService::class.java).setAction(TincrVpnService.ACTION_STOP))
+    private fun stop() = tell(TincrVpnService.ACTION_STOP)
+
+    private fun tell(action: String) {
+        startService(Intent(this, TincrVpnService::class.java).setAction(action))
     }
 
     private fun prepareAndStart() {
+        refusal = null
         val ask = VpnService.prepare(this)
         if (ask != null) consent.launch(ask) else startVpn()
     }
 
     private fun startVpn() {
-        startForegroundService(Intent(this, TincrVpnService::class.java))
+        try {
+            startForegroundService(Intent(this, TincrVpnService::class.java))
+        } catch (e: IllegalStateException) {
+            refusal = Notice.stopped("Android did not let the VPN start: ${e.message}")
+        }
     }
 }

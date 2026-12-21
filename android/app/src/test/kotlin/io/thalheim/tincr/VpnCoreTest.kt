@@ -79,6 +79,12 @@ class VpnCoreTest {
     }
 
     @Test
+    fun refreshPublishesButNeverStarts() {
+        assertEquals(listOf(Action.Publish(Phase.ON)), running().step(Event.Refresh, 0))
+        assertEquals(listOf(Action.Finish), VpnCore(enabled = true).step(Event.Refresh, 0))
+    }
+
+    @Test
     fun staleAlarmDoesNotDisturbAStart() {
         val core = VpnCore(enabled = true)
         core.step(Event.Resume, 0)
