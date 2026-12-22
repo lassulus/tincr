@@ -381,14 +381,16 @@ fn unreachable_falls_back_to_tcp() {
     assert!(recovered.is_some(), "UDP never re-confirmed\n{logs}");
 }
 
-/// `op` (`-I`/`-D`) rules dropping UDP between ports `a` and `b`.
-fn drop_udp_between(bin: &str, op: &str, a: u16, b: u16) -> bool {
-    let (a, b) = (a.to_string(), b.to_string());
-    [(&a, &b), (&b, &a)].iter().all(|(sport, dport)| {
+/// `op` (`-I`/`-D`) rules dropping UDP to `ports` unless it comes from
+/// port `relay`. A stuck node also probes from a fresh port.
+fn drop_udp_except_from(bin: &str, op: &str, relay: u16, ports: [u16; 2]) -> bool {
+    let relay = relay.to_string();
+    ports.iter().all(|port| {
+        let port = port.to_string();
         xtables(
             bin,
             &[
-                op, "INPUT", "-p", "udp", "--sport", sport, "--dport", dport, "-j", "DROP",
+                op, "INPUT", "-p", "udp", "!", "--sport", &relay, "--dport", &port, "-j", "DROP",
             ],
         )
     })
@@ -440,7 +442,8 @@ fn dead_seen_address_is_released() {
     dual_stack(&alice);
     dual_stack(&bob);
     replace_in(&bob.confbase.join("hosts/relay"), "127.0.0.1", "::1");
-    if !drop_udp_between("iptables", "-I", a, b) {
+    let drop_direct = |bin, op| drop_udp_except_from(bin, op, relay.port, [a, b]);
+    if !drop_direct("iptables", "-I") {
         relay.stop();
         return;
     }
@@ -457,8 +460,8 @@ fn dead_seen_address_is_released() {
             .then_some(())
     });
 
-    assert!(drop_udp_between("iptables", "-D", a, b));
-    assert!(drop_udp_between("ip6tables", "-I", a, b));
+    assert!(drop_direct("iptables", "-D"));
+    assert!(drop_direct("ip6tables", "-I"));
 
     // Pings ride relay meanwhile and are what drives probing.
     let recovered = try_poll(Duration::from_secs(30), || {
