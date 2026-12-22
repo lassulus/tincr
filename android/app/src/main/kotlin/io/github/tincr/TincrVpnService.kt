@@ -49,6 +49,10 @@ class TincrVpnService : VpnService() {
         private const val TUN_SOCKET = "tincr-tun"
         private const val PREFS = "vpn"
         private const val ENABLED = "enabled"
+        private val BELOW = listOf(
+            NetworkCapabilities.NET_CAPABILITY_INTERNET,
+            NetworkCapabilities.NET_CAPABILITY_NOT_VPN,
+        )
 
         // Shared by all instances: a service that Android destroys has
         // shut down before its successor starts.
@@ -228,14 +232,21 @@ class TincrVpnService : VpnService() {
             onLine = { post(launch, Event.Line(it)) },
             onExit = { post(launch, Event.Exited(it)) },
         ).also { daemon = it }
-        tincd.start(TincConf.options(dir))
+        val underlay = Underlay(config.dnsServers)
+        // Callbacks run on this thread, so after the launch. One lost
+        // while readNetworks runs is then still reported.
+        watchNetwork(underlay)
+        readNetworks(underlay)
+        val pick = underlay.pick()
+        dispatch(Event.Underlay(pick?.network, pick?.dns.orEmpty()))
+        dispatch(Event.Launched)
+        tincd.start(TincConf.options(dir) + listOfNotNull(pick?.let { "NetworkId=${it.network.id}" }))
         // tincd connects to @tincr-tun and receives the tun fd.
         thread(name = "tincr-tun") {
             if (!server.serveOnce(30_000) { tincd.alive }) {
                 post(launch, Event.Failed("tincd did not take the tun device."))
             }
         }
-        watchNetwork(config.dnsServers)
         return null
     }
 
@@ -257,20 +268,33 @@ class TincrVpnService : VpnService() {
             }
             .establish()
 
-    private fun watchNetwork(ownDns: List<String>) {
-        val underlay = Underlay(ownDns)
+    // tincd wants the network at its start, before any callback runs.
+    @Suppress("DEPRECATION")
+    private fun readNetworks(underlay: Underlay) {
+        val cm = getSystemService(ConnectivityManager::class.java)
+        for (network in cm.allNetworks) {
+            val caps = cm.getNetworkCapabilities(network) ?: continue
+            val props = cm.getLinkProperties(network) ?: continue
+            if (!BELOW.all(caps::hasCapability)) continue
+            underlay.link(network.networkHandle, link(caps))
+            underlay.resolvers(network.networkHandle, props.dnsServers)
+        }
+    }
+
+    private fun link(caps: NetworkCapabilities) = Underlay.Link(
+        wifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI),
+        cellular = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR),
+        ethernet = caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET),
+        validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
+        operator = getSystemService(TelephonyManager::class.java)?.networkOperator,
+    )
+
+    private fun watchNetwork(underlay: Underlay) {
         val cb = object : ConnectivityManager.NetworkCallback() {
             // Follows every onAvailable since API 26, and repeats for
             // changes that do not matter here, such as signal strength.
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-                val link = Underlay.Link(
-                    wifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI),
-                    cellular = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR),
-                    ethernet = caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET),
-                    validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
-                    operator = getSystemService(TelephonyManager::class.java)?.networkOperator,
-                )
-                underlay.link(network.networkHandle, link)
+                underlay.link(network.networkHandle, link(caps))
                 picked()
             }
 
@@ -290,8 +314,7 @@ class TincrVpnService : VpnService() {
             }
         }
         val below = NetworkRequest.Builder()
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .apply { BELOW.forEach(::addCapability) }
             .build()
         getSystemService(ConnectivityManager::class.java).registerNetworkCallback(below, cb, handler)
         netCallback = cb

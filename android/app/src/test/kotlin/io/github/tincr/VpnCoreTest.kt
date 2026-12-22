@@ -110,6 +110,15 @@ class VpnCoreTest {
     }
 
     @Test
+    fun networkKnownAtLaunchIsNotReported() {
+        val core = VpnCore(enabled = false)
+        core.run(Event.Start, Event.Underlay(wifi), Event.Launched)
+        assertFalse(core.step(ready, 0).any { it is Action.Report })
+        val lte = Network(2, "lte", validated = true)
+        assertTrue(Action.Report("lte") in core.step(Event.Underlay(lte), 0))
+    }
+
+    @Test
     fun unsentUpdatesAreSentAgain() {
         val core = running()
         core.step(Event.Underlay(wifi, dns), 0)

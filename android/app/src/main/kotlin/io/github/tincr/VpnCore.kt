@@ -33,6 +33,9 @@ class VpnCore(private var enabled: Boolean) {
         // The user is back in the app and may have changed VPN settings.
         data object Refresh : Event
 
+        // tincd starts, and is told the network of the last Underlay.
+        data object Launched : Event
+
         // Something on the way up did not work.
         data class Failed(val reason: String) : Event
         // `dns`: the resolvers of that network.
@@ -141,13 +144,12 @@ class VpnCore(private var enabled: Boolean) {
                 state = State.On(now)
                 asleep = false
                 moveAsked = null
-                // tincd starts without a network id.
-                sent = Sent(null)
                 sentDns = null
                 out += Action.Publish(Phase.ON)
                 sync(out)
                 out += Action.Keepalive
             }
+            Event.Launched -> sent = Sent(network)
             else -> common(event, out)
         }
     }
@@ -247,6 +249,7 @@ class VpnCore(private var enabled: Boolean) {
     private fun launch(out: MutableList<Action>) {
         state = State.Starting
         lastLine = null
+        sent = Sent(null)
         out += Action.Publish(Phase.STARTING)
         out += Action.Launch
     }
