@@ -64,6 +64,15 @@ fn conn_host(node: &Node, peer: &str) -> Option<String> {
     })
 }
 
+/// The log of `node` once `needle` is in it. A thread collects the log, so
+/// a line can be missing for a moment.
+fn log_with(node: &Node, needle: &str) -> String {
+    let found = try_poll(Duration::from_secs(5), || {
+        Some(node.log()).filter(|log| log.contains(needle))
+    });
+    found.unwrap_or_else(|| panic!("no `{needle}` in:\n{}", node.log()))
+}
+
 /// First contact: alice does not yet know bob's Subnet (nothing in
 /// her `hosts/bob` says so) and dials the tunnel address; bob closes
 /// it before `ID` and alice falls through to loopback. Reconnect: bob's
@@ -86,12 +95,9 @@ fn tunnel_address_never_dialled_or_published() {
         "Not connecting to bob at {BOB_TUN}:{}: address is inside the VPN",
         bob.port
     );
-    let alice_log = alice.log();
-    assert!(alice_log.contains(&tried_tun), "test premise:\n{alice_log}");
-    assert!(
-        alice_log.contains("Connection closed by bob"),
-        "bob did not refuse the tunnel-address dial:\n{alice_log}"
-    );
+    log_with(&alice, &tried_tun);
+    // Alice sees an EOF or a reset, whichever is faster.
+    log_with(&bob, &format!("Refusing connection from {BOB_TUN}:"));
     assert_eq!(conn_host(&bob, "alice").as_deref(), Some("127.0.0.1"));
 
     // Edges are gossiped both ways; the row carries the wire and
@@ -120,11 +126,7 @@ fn tunnel_address_never_dialled_or_published() {
         alice.log(),
         bob.log()
     );
-    let alice_log = alice.log();
-    assert!(
-        alice_log.contains(&skipped),
-        "alice did not skip the tunnel address on reconnect:\n{alice_log}"
-    );
+    let alice_log = log_with(&alice, &skipped);
     assert_eq!(
         alice_log.matches(&tried_tun).count(),
         1,
@@ -163,12 +165,7 @@ fn inbound_from_tunnel_address_refused() {
     assert_eq!(n, 0, "bob greeted a tunnel-address peer: {:?}", &buf[..n]);
     let _ = stream.shutdown(Shutdown::Both);
 
-    let refused = format!("Refusing connection from {ALICE_TUN}:");
-    let log = try_poll(Duration::from_secs(5), || {
-        let log = bob.log();
-        log.contains(&refused).then_some(log)
-    })
-    .expect("bob logged the refusal");
+    let log = log_with(&bob, &format!("Refusing connection from {ALICE_TUN}:"));
     // The legitimate loopback connection is untouched.
     assert!(
         bob.has_active_peer("alice"),
