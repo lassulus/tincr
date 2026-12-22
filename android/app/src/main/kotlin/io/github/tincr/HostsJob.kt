@@ -12,7 +12,7 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
-// Pulls the hosts bundle when Android sees a network and does not doze.
+// Pulls the hosts bundle when Android does not doze.
 class HostsJob : JobService() {
     companion object {
         // Now and then once a day: the first period starts at once, also
@@ -21,7 +21,8 @@ class HostsJob : JobService() {
             if (config(context).bundleUrl == null) return
             context.getSystemService(JobScheduler::class.java).schedule(
                 JobInfo.Builder(1, ComponentName(context, HostsJob::class.java))
-                    .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                    // Android would check a network constraint against
+                    // our own VPN, where it never holds.
                     .setPeriodic(TimeUnit.DAYS.toMillis(1))
                     .build(),
             )
@@ -41,7 +42,7 @@ class HostsJob : JobService() {
                 Log.w("tincr", "hosts from $url: ${e.message}")
                 e
             }
-            // Android tries again, after 30 s and then ever later.
+            // Android tries again, after 30 s and then ever later, up to 5 h.
             jobFinished(params, failure != null)
         }
         return true
@@ -55,5 +56,6 @@ class HostsJob : JobService() {
         }
     }
 
-    override fun onStopJob(params: JobParameters) = false
+    // Try again later.
+    override fun onStopJob(params: JobParameters) = true
 }
