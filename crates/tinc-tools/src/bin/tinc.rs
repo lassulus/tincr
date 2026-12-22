@@ -33,8 +33,8 @@
 //!
 //! ## Exit codes
 //!
-//! Any error exits 1, matching C tinc; there is no granular exit-code
-//! tradition to preserve.
+//! Any error exits 1, matching C tinc, except for `join`, see
+//! `CmdError::exit_status`.
 
 #![forbid(unsafe_code)]
 
@@ -1113,7 +1113,7 @@ fn main() -> ExitCode {
                 let usage = usage.split_once("  ").map_or(usage, |(l, _)| l);
                 eprintln!("Usage: tinc {usage}");
             }
-            ExitCode::FAILURE
+            ExitCode::from(e.exit_status())
         }
     }
 }

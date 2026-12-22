@@ -71,8 +71,9 @@ pub use url::{ParsedUrl, parse_url};
 #[cfg_attr(not(test), expect(unused_imports))]
 pub(crate) use server_stub::server_receive_cookie;
 
-use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::fs;
+use std::io::{self, ErrorKind, Read, Write};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -106,6 +107,9 @@ const MAX_DATA: usize = 1 << 20;
 /// Socket read timeout, matching the C client's 5-second select timeout.
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Per address. The kernel alone would try a silent one for two minutes.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// Result of consuming an invitation blob: the pubkey the SPTPS layer must send
 /// back (type-1 record) plus informational bits. `finalize_join` is pure
 /// filesystem work; the caller does the send.
@@ -120,6 +124,21 @@ pub struct JoinResult {
     /// Names of host files written from secondary chunks. For tests
     /// and for the binary's "Configuration stored" summary.
     pub hosts_written: Vec<String>,
+    /// Every file this join wrote.
+    created: Vec<PathBuf>,
+}
+
+impl JoinResult {
+    /// Best effort.
+    fn undo(&self) {
+        remove_files(&self.created);
+    }
+}
+
+fn remove_files(files: &[PathBuf]) {
+    for f in files.iter().rev() {
+        let _ = fs::remove_file(f);
+    }
 }
 
 /// What to do with the invitation once the daemon hands it over.
@@ -164,95 +183,43 @@ impl Mode<'_> {
     }
 }
 
-/// `tinc join URL`. In `Full` mode `paths` should be a fresh confbase,
-/// checked up front so we fail before connecting and burning the single-use
-/// cookie. One sequence sharing sockets, SPTPS pump and blob state.
+/// `tinc join URL`. In `Full` mode `paths` should be a fresh confbase.
 ///
 /// # Errors
-/// `BadInput` (bad URL, wrong greeting, `key_hash` mismatch, blob parse) or
-/// `Io`.
+/// `JoinUnreachable`, `JoinRefused`, or anything else. Files are left behind
+/// only if the connection broke after the key was sent. An inviter that
+/// hangs up counts as a refusal and leaves none.
 pub fn join(url: &str, mode: &Mode<'_>) -> Result<(), CmdError> {
     let parsed =
         parse_url(url).ok_or_else(|| CmdError::BadInput("Invalid invitation URL.".into()))?;
     mode.preflight()?;
 
-    // Generate throwaway key
-    // This key is only for the SPTPS handshake; it's not the node's
-    // identity. The daemon doesn't store it. (The real node key is
-    // generated inside `finalize_join`.)
+    // Only for the SPTPS handshake. The real node key is generated inside
+    // `finalize_join`.
     let throwaway = keypair::generate();
-    let throwaway_b64 = b64::encode(throwaway.public_key());
-
-    // Connect
-    // `TcpStream::connect((host, port))` does the getaddrinfo loop
-    // internally (resolves all addrs, tries each). We lose the
-    // per-addr "Could not connect to X port Y" stderr lines, but
-    // gain not reimplementing getaddrinfo iteration.
-    eprintln!("Connecting to {} port {}...", parsed.host, parsed.port);
-    let port: u16 = parsed
-        .port
-        .parse()
-        .map_err(|_| CmdError::BadInput(format!("Invalid port: {}", parsed.port)))?;
-    let mut sock = TcpStream::connect((parsed.host.as_str(), port)).map_err(|e| {
-        CmdError::BadInput(format!(
-            "Could not connect to inviter ({} port {}): {e}. \
-             Please make sure the URL you entered is valid.",
-            parsed.host, parsed.port
-        ))
-    })?;
-    sock.set_read_timeout(Some(READ_TIMEOUT))
-        .map_err(io_err("set_read_timeout"))?;
-    eprintln!("Connected to {} port {}...", parsed.host, parsed.port);
-
-    // Meta-greeting exchange
-    // Two lines out, two lines in.
-    //
-    // OUT: "0 ?<throwaway-pubkey-b64> 17.1\n"
-    //   `0` = ID request type. `?` prefix tells `id_h` "invitation".
-    //   `17.1` = PROT_MAJOR.PROT_MINOR_SENT. The minor is ignored by the
-    //   daemon, but the bytes match what the C client sends.
-    let greeting = format!("0 ?{throwaway_b64} {PROT_MAJOR}.{PROT_MINOR_SENT}\n");
-    sock.write_all(greeting.as_bytes())
-        .map_err(io_err("send"))?;
-
-    // Line 1 is the daemon's ID (`0 NAME 17.x`), line 2 its ACK with the
-    // invitation pubkey. Hand-rolled buffered reader so any bytes read past the
-    // second `\n` can be handed to the SPTPS pump instead of lost.
-    let mut buf = Vec::with_capacity(4096);
-    let line1 = recv_line(&mut sock, &mut buf)?;
-    let line2 = recv_line(&mut sock, &mut buf)?;
-
-    // Parse line 1: `code != 0 || major != PROT_MAJOR ||
-    // !check_id(hisname)`. We split on whitespace; `%s` consumes a
-    // single non-whitespace token, so do we.
-    parse_greeting_line1(&line1)?;
-
-    // Parse line 2. The fingerprint is everything after `"4 "`.
-    let fingerprint = parse_greeting_line2(&line2)?;
+    let (mut sock, mut buf, fingerprint) = greet(&parsed, &b64::encode(throwaway.public_key()))
+        .map_err(|e| CmdError::JoinUnreachable(e.to_string()))?;
 
     // Verify the URL's key hash: proof the daemon holds the invitation key.
     // `fingerprint_hash` over the b64 string exactly as received; decoding and
     // re-encoding via `key_hash` could switch alphabets and change the hash.
-    if fingerprint_hash(fingerprint) != parsed.key_hash {
-        return Err(CmdError::BadInput(format!(
-            "Peer has an invalid key. Please make sure you're using the correct URL.\n{fingerprint:?}"
+    // `tinc invite` replaces the key once no invitation is open, so an old URL
+    // ends up here too.
+    if fingerprint_hash(&fingerprint) != parsed.key_hash {
+        return Err(CmdError::JoinRefused(format!(
+            "The inviter has a different invitation key ({fingerprint}). \
+             The invitation is too old, or the URL is wrong. Ask for a new one."
         )));
     }
 
     // Decode the daemon's pubkey for SPTPS.
-    let his_pub = b64::decode(fingerprint)
-        .filter(|v| v.len() == PUBLIC_LEN)
-        .map(|v| {
-            let mut a = [0u8; PUBLIC_LEN];
-            a.copy_from_slice(&v);
-            a
-        })
+    let his_pub = b64::decode(&fingerprint)
+        .and_then(|v| <[u8; PUBLIC_LEN]>::try_from(v).ok())
         .ok_or_else(|| CmdError::BadInput("Invalid pubkey from peer".into()))?;
 
-    // Start SPTPS
     // initiator=true (we connected), datagram=false (TCP stream).
     // replaywin=0 (stream mode ignores it; matches the test harness).
-    let (mut sptps, init_out) = Sptps::start(
+    let (mut sptps, mut outputs) = Sptps::start(
         Role::Initiator,
         Framing::Stream,
         throwaway,
@@ -262,170 +229,184 @@ pub fn join(url: &str, mode: &Mode<'_>) -> Result<(), CmdError> {
         &mut os_rng(),
     );
 
-    // SPTPS pump: accumulate type-0 records, finalize on type-1, mark
-    // success on type-2, with explicit state in this loop.
-    //
-    // The `buf` from the meta-greeting may have leftover bytes (the
-    // first SPTPS record could've arrived in the same recv as line 2).
-    // We feed `buf` first, then loop on recv.
-
     let mut data: Vec<u8> = Vec::new(); // accumulated type-0 records
-    let mut success = false;
-    let mut pubkey_to_send: Option<String> = None;
-    let mut joined_name: Option<String> = None;
+    let mut cookie_sent = false;
+    let mut joined: Option<JoinResult> = None;
+    let mut accepted = false;
+    let mut chunk = vec![0u8; 4096];
 
-    // Helper: push outputs onto sock + state. Returns the type-1
-    // record body that needs to go back (the pubkey), if any.
-    // Factored as a closure so the state variables are in scope.
-    macro_rules! drain {
-        ($outputs:expr_2021) => {{
-            for o in $outputs {
-                match o {
-                    Output::Wire { bytes, .. } => {
-                        sock.write_all(&bytes).map_err(io_err("send"))?;
+    loop {
+        for o in mem::take(&mut outputs) {
+            match o {
+                Output::Wire { bytes, .. } => sock
+                    .write_all(&bytes)
+                    .map_err(|e| lost(cookie_sent, format!("send: {e}")))?,
+                Output::HandshakeDone => {
+                    cookie_sent = true;
+                    send_record(&mut sptps, &mut sock, 0, &parsed.cookie[..])?;
+                }
+                Output::Record {
+                    record_type: 0,
+                    bytes,
+                } => {
+                    if data.len() + bytes.len() > MAX_DATA {
+                        return Err(CmdError::BadInput(
+                            "Invitation data exceeds size limit".into(),
+                        ));
                     }
-                    Output::Record { record_type, bytes } => match record_type {
-                        // case 0: accumulate.
-                        0 => {
-                            if data.len() + bytes.len() > MAX_DATA {
-                                return Err(CmdError::BadInput(
-                                    "Invitation data exceeds size limit".into(),
-                                ));
-                            }
-                            data.extend_from_slice(&bytes);
-                        }
-                        // case 1: finalize returns the pubkey; the send
-                        // happens here.
-                        1 => {
-                            let r = mode.finalize(&data)?;
-                            pubkey_to_send = Some(r.pubkey_b64);
-                            joined_name = Some(r.name);
-                        }
-                        // case 2: server acked our pubkey. Done.
-                        2 => {
-                            eprintln!("Invitation successfully accepted.");
-                            success = true;
-                        }
-                        // Unexpected record type kills the SPTPS
-                        // callback.
-                        _ => {
-                            return Err(CmdError::BadInput(format!(
-                                "Unexpected record type {record_type} from server"
-                            )));
-                        }
-                    },
-                    Output::HandshakeDone => {
-                        // Handshake done → send cookie.
-                        let cookie_out = sptps
-                            .send_record(0, &parsed.cookie[..])
-                            .map_err(|e| CmdError::BadInput(format!("SPTPS send: {e:?}")))?;
-                        // Recurse one level to flush the cookie's
-                        // wire bytes. Can't be a function call because
-                        // it borrows sock+state. The macro avoids
-                        // closure-borrow gymnastics.
-                        for o in cookie_out {
-                            if let Output::Wire { bytes, .. } = o {
-                                sock.write_all(&bytes).map_err(io_err("send"))?;
-                            }
-                        }
-                    }
+                    data.extend_from_slice(&bytes);
+                }
+                Output::Record { record_type: 1, .. } => {
+                    let r = mode.finalize(&data)?;
+                    // Without our key the inviter will never let us in.
+                    send_record(&mut sptps, &mut sock, 1, r.pubkey_b64.as_bytes())
+                        .inspect_err(|_| r.undo())?;
+                    joined = Some(r);
+                }
+                Output::Record { record_type: 2, .. } => accepted = true,
+                Output::Record { record_type, .. } => {
+                    return Err(CmdError::BadInput(format!(
+                        "Unexpected record type {record_type} from server"
+                    )));
                 }
             }
-        }};
-    }
-
-    // Send initial KEX (start() returned it).
-    drain!(init_out);
-
-    // Feed leftover from greeting buf, if any.
-    if !buf.is_empty() {
-        let leftover = mem::take(&mut buf);
-        let mut off = 0;
-        while off < leftover.len() {
-            let (n, outs) = sptps
-                .receive(&leftover[off..], &mut os_rng())
-                .map_err(|e| CmdError::BadInput(format!("SPTPS receive: {e:?}")))?;
-            if n == 0 {
-                // Partial record at end of leftover; the recv loop
-                // below will deliver more bytes. Put it back.
-                buf.extend_from_slice(&leftover[off..]);
-                break;
-            }
-            off += n;
-            drain!(outs);
-            if let Some(pk) = pubkey_to_send.take() {
-                let pk_out = sptps
-                    .send_record(1, pk.as_bytes())
-                    .map_err(|e| CmdError::BadInput(format!("SPTPS send: {e:?}")))?;
-                drain!(pk_out);
-            }
-            if success {
-                break;
-            }
         }
-    }
-
-    // Main recv loop.
-    let mut chunk = vec![0u8; 4096];
-    while !success {
-        let n = sock.read(&mut chunk).map_err(|e| {
-            CmdError::BadInput(format!(
-                "Error reading data from {} port {}: {e}",
-                parsed.host, parsed.port
-            ))
-        })?;
-        if n == 0 {
-            // Peer closed before we got type-2.
+        if accepted {
             break;
         }
 
-        // Append to buf (which may have a partial record from earlier).
-        buf.extend_from_slice(&chunk[..n]);
-
-        // Feed to SPTPS until it consumes everything (or stalls on
-        // partial).
-        let mut off = 0;
-        while off < buf.len() {
+        // `buf` starts with what arrived along with the greeting. Nothing
+        // consumed means a partial record.
+        if !buf.is_empty() {
             let (consumed, outs) = sptps
-                .receive(&buf[off..], &mut os_rng())
-                .map_err(|e| CmdError::BadInput(format!("SPTPS receive: {e:?}")))?;
-            if consumed == 0 {
-                break; // partial record; need more bytes from recv
-            }
-            off += consumed;
-            drain!(outs);
-
-            // After type-1, send our pubkey. (Can't do it inside
-            // `drain!` because that's already inside a `for o in
-            // outputs` loop and `send_record` borrows `sptps`.)
-            if let Some(pk) = pubkey_to_send.take() {
-                let pk_out = sptps
-                    .send_record(1, pk.as_bytes())
-                    .map_err(|e| CmdError::BadInput(format!("SPTPS send: {e:?}")))?;
-                drain!(pk_out);
-            }
-            if success {
-                break;
+                .receive(&buf, &mut os_rng())
+                .map_err(|e| lost(cookie_sent, format!("SPTPS receive: {e:?}")))?;
+            if consumed > 0 {
+                buf.drain(..consumed);
+                outputs = outs;
+                continue;
             }
         }
-        // Compact: drop consumed bytes, keep partial at front.
-        buf.drain(..off);
+
+        let n = sock.read(&mut chunk).map_err(|e| {
+            let kept = if joined.is_some() {
+                " The inviter did not confirm our key, but may have it. The result is kept."
+            } else {
+                ""
+            };
+            lost(
+                cookie_sent,
+                format!(
+                    "Error reading data from {} port {}: {e}.{kept}",
+                    parsed.host, parsed.port
+                ),
+            )
+        })?;
+        if n == 0 {
+            if !cookie_sent {
+                return Err(CmdError::JoinUnreachable("The inviter hung up.".into()));
+            }
+            // How the daemon turns down a cookie or a key.
+            if let Some(r) = joined {
+                r.undo();
+            }
+            return Err(CmdError::JoinRefused(
+                "The inviter refused the invitation. It was already used or has expired. \
+                 Ask for a new one."
+                    .into(),
+            ));
+        }
+        buf.extend_from_slice(&chunk[..n]);
     }
 
-    if !success {
-        return Err(CmdError::BadInput(
-            "Invitation cancelled. Please try again and contact the inviter \
-             for assistance if this error persists."
-                .into(),
-        ));
-    }
-
+    eprintln!("Invitation successfully accepted.");
     if let Mode::Full { paths, .. } = mode {
         eprintln!("Configuration stored in: {}", paths.confbase.display());
     }
-    if let Some(name) = joined_name {
-        eprintln!("Joined as: {name}");
+    if let Some(r) = joined {
+        eprintln!("Joined as: {}", r.name);
     }
 
+    Ok(())
+}
+
+/// The connection broke or makes no sense.
+fn lost(cookie_sent: bool, msg: String) -> CmdError {
+    if cookie_sent {
+        CmdError::BadInput(msg)
+    } else {
+        CmdError::JoinUnreachable(msg)
+    }
+}
+
+/// Tries every address in turn.
+fn connect(addrs: impl Iterator<Item = SocketAddr>) -> io::Result<TcpStream> {
+    let mut last = io::Error::new(ErrorKind::NotFound, "no address found");
+    for addr in addrs {
+        match TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) {
+            Ok(sock) => return Ok(sock),
+            Err(e) => {
+                eprintln!("Could not connect to {addr}: {e}");
+                last = e;
+            }
+        }
+    }
+    Err(last)
+}
+
+/// Connect and exchange the plaintext greeting. Returns the socket, bytes
+/// read past the greeting, and the inviter's invitation key.
+fn greet(
+    parsed: &ParsedUrl,
+    throwaway_b64: &str,
+) -> Result<(TcpStream, Vec<u8>, String), CmdError> {
+    let ParsedUrl { host, port, .. } = parsed;
+    eprintln!("Connecting to {host} port {port}...");
+    let mut sock = port
+        .parse()
+        .map_err(|_| io::Error::new(ErrorKind::InvalidInput, "invalid port"))
+        .and_then(|port: u16| (host.as_str(), port).to_socket_addrs())
+        .and_then(connect)
+        .map_err(|e| {
+            CmdError::BadInput(format!(
+                "Could not connect to inviter ({host} port {port}): {e}. \
+                 Please make sure the URL you entered is valid."
+            ))
+        })?;
+    sock.set_read_timeout(Some(READ_TIMEOUT))
+        .map_err(io_err("set_read_timeout"))?;
+    eprintln!("Connected to {host} port {port}...");
+
+    // OUT: "0 ?<throwaway-pubkey-b64> 17.1\n"
+    //   `0` = ID request type. `?` prefix tells `id_h` "invitation".
+    //   `17.1` = PROT_MAJOR.PROT_MINOR_SENT. The minor is ignored by the
+    //   daemon, but the bytes match what the C client sends.
+    let greeting = format!("0 ?{throwaway_b64} {PROT_MAJOR}.{PROT_MINOR_SENT}\n");
+    sock.write_all(greeting.as_bytes())
+        .map_err(io_err("send"))?;
+
+    // IN: the daemon's ID (`0 NAME 17.x`), then its ACK with the invitation
+    // pubkey.
+    let mut buf = Vec::with_capacity(4096);
+    parse_greeting_line1(&recv_line(&mut sock, &mut buf)?)?;
+    let line2 = recv_line(&mut sock, &mut buf)?;
+    let fingerprint = parse_greeting_line2(&line2)?.to_owned();
+    Ok((sock, buf, fingerprint))
+}
+
+fn send_record(
+    sptps: &mut Sptps,
+    sock: &mut TcpStream,
+    record_type: u8,
+    body: &[u8],
+) -> Result<(), CmdError> {
+    let outputs = sptps
+        .send_record(record_type, body)
+        .map_err(|e| CmdError::BadInput(format!("SPTPS send: {e:?}")))?;
+    for o in outputs {
+        if let Output::Wire { bytes, .. } = o {
+            sock.write_all(&bytes).map_err(io_err("send"))?;
+        }
+    }
     Ok(())
 }

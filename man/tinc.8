@@ -203,6 +203,10 @@ Run it where the secret should live, for example inside a secrets
 generator on the admin machine, and point
 .Va Ed25519PrivateKeyFile
 at the result.
+.Pp
+The exit status is 2 if the inviter could not be reached, so that the
+invitation is still good, 3 if the inviter hung up, most likely because the
+invitation is used up or has expired, and 1 for other errors.
 .El
 .Ss Daemon control
 .Bl -tag -width Ds
@@ -271,6 +275,8 @@ format to stdout, e.g. into
 .El
 .Sh EXIT STATUS
 .Ex -std
+.Cm join
+tells some errors apart, see there.
 .Sh SEE ALSO
 .Xr tinc.conf 5 ,
 .Xr tinc-auth 8 ,

@@ -15,7 +15,7 @@ use crate::cmd::{CmdError, OpenKind, create_nofollow, io_err, makedir};
 use crate::keypair;
 use crate::names::{Paths, check_id};
 
-use super::JoinResult;
+use super::{JoinResult, remove_files};
 use crate::cmd;
 use crate::cmd::init;
 use crate::cmd::invite::SEPARATOR;
@@ -97,14 +97,13 @@ const CHUNK2_DROP_KEYS: &[&str] = &[
 /// `BadInput` (no leading `Name`, bad name, self-clobbering chunk) or `Io`.
 pub fn finalize_join(data: &[u8], paths: &Paths, force: bool) -> Result<JoinResult, CmdError> {
     let mut created: Vec<PathBuf> = Vec::new();
-    let r = finalize_join_inner(data, paths, force, &mut created);
-    if r.is_err() {
-        // Best-effort rollback of files this run created.
-        for p in created.iter().rev() {
-            let _ = fs::remove_file(p);
+    match finalize_join_inner(data, paths, force, &mut created) {
+        Ok(r) => Ok(JoinResult { created, ..r }),
+        Err(e) => {
+            remove_files(&created);
+            Err(e)
         }
     }
-    r
 }
 
 /// `--identity-only` counterpart of [`finalize_join`]: validate the blob
@@ -127,6 +126,7 @@ pub fn finalize_identity(data: &[u8], key: Option<&Path>) -> Result<JoinResult, 
         name,
         pubkey_b64: b64::encode(sk.public_key()),
         hosts_written: Vec::new(),
+        created: key.map(Path::to_owned).into_iter().collect(),
     })
 }
 
@@ -165,6 +165,7 @@ fn finalize_join_inner(
         name,
         pubkey_b64,
         hosts_written,
+        created: Vec::new(),
     })
 }
 

@@ -77,6 +77,14 @@ fn join_rejects_bad_url() {
         .fails_with("Invalid invitation URL");
 }
 
+/// The app reads this status.
+#[test]
+fn join_unreachable_has_its_own_status() {
+    let url = format!("127.0.0.1:1/{}", "a".repeat(SLUG_LEN));
+    let run = Conf::bare().tinc(&["join", &url]);
+    assert_eq!(run.code, Some(2));
+}
+
 /// An existing tinc.conf is detected before connecting, so the
 /// single-use cookie is not burned. Port 1 would refuse quickly if
 /// the check did not fire.

@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::thread;
 use tinc_crypto::invite::{build_slug, cookie_filename};
 use tinc_crypto::sign::SigningKey;
-use tinc_tools::cmd::join::Mode;
+use tinc_tools::cmd::join::{Mode, join};
 use tinc_tools::names::{Paths, PathsInput};
 
 /// Rewrite `hosts/SELF` with `subnets` and SIGHUP. The sleep is for
@@ -111,7 +111,7 @@ fn tinc_join_consumes_invitation() {
     let (url, invitation_file) = invite_bob(&alice);
     let paths_for = |dir: &str| cli_paths(tmp.path().join(dir));
 
-    if let Err(err) = tinc_tools::cmd::join::join(&url, &full(&paths_for("bob"))) {
+    if let Err(err) = join(&url, &full(&paths_for("bob"))) {
         panic!("join: {err:?}\nalice:\n{}", alice.stop());
     }
     let bob_confbase = tmp.path().join("bob");
@@ -137,10 +137,34 @@ fn tinc_join_consumes_invitation() {
     assert!(!invitation_file.exists());
     assert!(!invitation_file.with_extension("used").exists());
 
-    assert!(
-        tinc_tools::cmd::join::join(&url, &full(&paths_for("bob2"))).is_err(),
-        "invitation reused"
-    );
+    let err = join(&url, &full(&paths_for("bob2"))).unwrap_err();
+    assert_eq!(err.exit_status(), 3, "{err:?}");
+}
+
+/// What a caller may conclude from a failed join: whether the invitation is
+/// still good, and that a config on disk is one the inviter may know.
+#[test]
+fn failed_join_tells_what_became_of_the_invitation() {
+    let tmp = tmp!("joinfail");
+    let mut alice = Node::new(tmp.path(), "alice", 0xAA);
+    alice.write_config_multi(&[], &[]);
+    alice.start();
+    let (url, invitation_file) = invite_bob(&alice);
+    let paths = cli_paths(tmp.path().join("bob"));
+
+    let slug = url.rsplit_once('/').unwrap().1;
+    let other_key = format!("127.0.0.1:{}/{}{}", alice.port, "A".repeat(24), &slug[24..]);
+    let err = join(&other_key, &full(&paths)).unwrap_err();
+    assert_eq!(err.exit_status(), 3, "{err:?}");
+    assert!(invitation_file.exists());
+
+    // Alice only finds out about the taken name once she has bob's key.
+    fs::write(alice.confbase.join("hosts/bob"), "").unwrap();
+    let err = join(&url, &full(&paths)).unwrap_err();
+    assert_eq!(err.exit_status(), 3, "{err:?}");
+    assert!(!invitation_file.exists());
+    assert!(!paths.tinc_conf().exists());
+    assert!(!paths.ed25519_private().exists());
 }
 
 /// With `HostsOverlayDirectory` set, the invited node's key is written to
@@ -170,7 +194,7 @@ fn join_with_overlay_writes_there_and_peer_connects() {
 
     let bob_confbase = tmp.path().join("bob");
     let t0 = Instant::now();
-    if let Err(err) = tinc_tools::cmd::join::join(&url, &full(&cli_paths(bob_confbase.clone()))) {
+    if let Err(err) = join(&url, &full(&cli_paths(bob_confbase.clone()))) {
         panic!("join: {err:?}\nalice:\n{}", alice.stop());
     }
     assert!(t0.elapsed() < Duration::from_secs(2), "{:?}", t0.elapsed());
@@ -212,7 +236,7 @@ fn identity_only_join_registers_key_and_peer_connects() {
 
     let key = tmp.path().join("vault/bob.priv");
     fs::create_dir_all(key.parent().unwrap()).unwrap();
-    if let Err(err) = tinc_tools::cmd::join::join(&url, &Mode::IdentityOnly(Some(key.clone()))) {
+    if let Err(err) = join(&url, &Mode::IdentityOnly(Some(key.clone()))) {
         panic!("join: {err:?}\nalice:\n{}", alice.stop());
     }
     assert!(key.exists());
@@ -282,7 +306,7 @@ fn replace_invite_rekeys_node_and_drops_old_device() {
     assert_eq!(alice.ctl().reload(), 0);
 
     let key = tmp.path().join("newbob.priv");
-    if let Err(err) = tinc_tools::cmd::join::join(&url, &Mode::IdentityOnly(Some(key.clone()))) {
+    if let Err(err) = join(&url, &Mode::IdentityOnly(Some(key.clone()))) {
         panic!("join: {err:?}\nalice:\n{}", alice.stop());
     }
 

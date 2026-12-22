@@ -53,6 +53,7 @@ pub(crate) fn bin(name: &str) -> PathBuf {
 
 pub(crate) struct Run {
     pub success: bool,
+    pub code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
     pub raw_stdout: Vec<u8>,
@@ -62,6 +63,7 @@ impl Run {
     fn new(out: Output) -> Self {
         Self {
             success: out.status.success(),
+            code: out.status.code(),
             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
             stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
             raw_stdout: out.stdout,
@@ -350,6 +352,7 @@ impl AuthDaemon {
         let status = self.0.wait().unwrap();
         Run {
             success: status.success(),
+            code: status.code(),
             stdout: String::new(),
             stderr,
             raw_stdout: Vec::new(),

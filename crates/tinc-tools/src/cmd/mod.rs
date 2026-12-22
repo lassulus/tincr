@@ -81,6 +81,26 @@ pub enum CmdError {
 
     #[error("Too many arguments!")]
     TooManyArgs,
+
+    /// `tinc join` got no working connection. The invitation is still good.
+    #[error("{0}")]
+    JoinUnreachable(String),
+
+    /// The inviter hung up on the invitation. Most likely it is used up.
+    #[error("{0}")]
+    JoinRefused(String),
+}
+
+impl CmdError {
+    /// The two join failures are for programs that run `tinc join`.
+    #[must_use]
+    pub fn exit_status(&self) -> u8 {
+        match self {
+            Self::JoinUnreachable(_) => 2,
+            Self::JoinRefused(_) => 3,
+            _ => 1,
+        }
+    }
 }
 
 /// `CtlError` → `CmdError::BadInput` via `Display`. No separate
