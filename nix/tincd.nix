@@ -44,7 +44,7 @@ let
   common = {
     src = mkSrc rustSrc;
     pname = "tincd";
-    version = "0.1.0";
+    inherit ((lib.importTOML ../Cargo.toml).workspace.package) version;
     strictDeps = true;
     # Just the bin crates; --workspace would pull tinc-ffi's cc.
     cargoExtraArgs = "-p tincd -p tinc-tools";

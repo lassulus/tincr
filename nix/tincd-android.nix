@@ -27,7 +27,7 @@ let
       ];
     };
     pname = "tincd-android";
-    version = "0.1.0";
+    inherit ((lib.importTOML ../Cargo.toml).workspace.package) version;
     strictDeps = true;
     cargoExtraArgs = "-p tincd -p tinc-tools --bin tincd --bin tinc";
     nativeBuildInputs = [ perl ]; # openssl-src
