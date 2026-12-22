@@ -168,7 +168,7 @@ fn going_idle_asks_an_active_capable_peer() {
 /// Wake and sleep again before the first answer came: that answer is
 /// not about the second `DORMANT`.
 #[test]
-fn only_the_last_owed_answer_counts() {
+fn only_the_last_reply_counts() {
     let mut r = Rig::new();
     r.step(Event::Timer);
     r.step(Event::Ack(bell(1, "r1")));
@@ -361,6 +361,26 @@ fn failed_move_returns_to_the_old_doorbell_and_checks_it() {
     assert_eq!(r.step(Event::Ack(bell(2, "r1")))[0], ask(2, 540, true));
 }
 
+/// A `DORMANT` reply from the old network does not move the check.
+#[test]
+fn late_dormant_reply_keeps_the_check() {
+    let mut r = Rig::new();
+    r.park(1, "r1");
+    for _ in 0..2 {
+        r.after(810, Event::Timer);
+        r.after(1, Event::Pong(1));
+    }
+    r.after(810, Event::Timer);
+    assert_eq!(r.after(1, Event::Pong(1)), [ask(1, 810, false)]);
+    r.step(Event::NetworkChanged(Some("home".into())));
+    r.step(Event::DialFailed("r1"));
+    r.step(Event::DialFailed("r2"));
+    assert_eq!(r.step(held(1)), []);
+    assert_eq!(r.s.deadline(), Some(r.now));
+    assert_eq!(r.step(Event::Timer), [Action::Ping(1)]);
+    assert_eq!(r.after(1, Event::Pong(1)), [ask(1, 540, false)]);
+}
+
 /// The old doorbell is still probed at the interval of the network it
 /// was asked on. Its first check asks for the new network's.
 #[test]
@@ -427,6 +447,20 @@ fn closed_old_doorbell_is_not_returned_to() {
         dead: false,
     };
     assert_eq!(r.step(closed)[1..], dials(&["r2"]));
+}
+
+#[test]
+fn doorbell_lost_to_a_network_change_while_awake_blames_nothing() {
+    let mut r = Rig::new();
+    r.park(1, "r1");
+    r.after(600, Event::Traffic);
+    r.step(Event::NetworkChanged(None));
+    r.step(Event::Closed {
+        conn: 1,
+        dead: true,
+    });
+    let active = vec![bell(2, "r1")];
+    assert_eq!(r.step(Event::Idle { active })[0], ask(2, 540, false));
 }
 
 /// A packet from the device wakes onto the doorbell unchecked. If it

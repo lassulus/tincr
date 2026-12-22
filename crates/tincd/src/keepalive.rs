@@ -66,32 +66,35 @@ impl Learned {
     }
 }
 
-/// What is known about one held doorbell. A new doorbell, a changed
-/// interval and a new network each start a new one, so nothing seen
-/// before counts for them.
+/// The interval sent with one `DORMANT`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Interval {
+    pub(crate) secs: u32,
+    /// [`Keepalive::epoch`] at the time.
+    epoch: u64,
+}
+
+/// What is known about one held doorbell. A new doorbell and a changed
+/// interval each start a new one, so nothing seen before counts for them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Watch {
-    network: String,
-    /// Seconds we sent with `DORMANT`.
-    asked: u32,
+    interval: Interval,
     /// Last traffic on the doorbell: the answer or a check.
     since: Instant,
     /// Checks passed, each after a full silent interval.
     passes: u32,
-    /// The network changed since: what happens to this doorbell says
-    /// nothing about the interval any more.
-    moved: bool,
+}
+
+impl Interval {
+    fn duration(self) -> Duration {
+        Duration::from_secs(u64::from(self.secs))
+    }
 }
 
 impl Watch {
     /// Later than the relay's probe, so a healthy doorbell is pinged once.
     pub(crate) fn check_after(&self) -> Duration {
-        Duration::from_secs(u64::from(self.asked)) * 3 / 2
-    }
-
-    /// `REQ_RETRY`: the doorbell may sit on a network that is gone.
-    pub(crate) const fn moved(&mut self) {
-        self.moved = true;
+        self.interval.duration() * 3 / 2
     }
 }
 
@@ -99,8 +102,11 @@ pub(crate) struct Keepalive {
     /// `DoorbellKeepalive`: nothing is learned.
     fixed: Option<u32>,
     networks: HashMap<String, Learned>,
-    /// Empty until the front end sends one.
+    /// Its id. Empty if none was given.
     network: String,
+    /// Goes up with every network change. What was asked in an earlier
+    /// epoch says nothing about this network.
+    epoch: u64,
 }
 
 impl Keepalive {
@@ -109,32 +115,35 @@ impl Keepalive {
             fixed,
             networks: HashMap::new(),
             network: String::new(),
+            epoch: 0,
         }
     }
 
-    fn cur(&self, network: &str) -> u32 {
-        self.networks.get(network).map_or(START, |l| l.cur)
+    /// What to send with `DORMANT`.
+    pub(crate) fn interval(&self) -> Interval {
+        let learned = || self.networks.get(&self.network).map_or(START, |l| l.cur);
+        Interval {
+            secs: self.fixed.unwrap_or_else(learned),
+            epoch: self.epoch,
+        }
     }
 
-    /// Seconds to send with `DORMANT`.
-    pub(crate) fn secs(&self) -> u32 {
-        self.fixed.unwrap_or_else(|| self.cur(&self.network))
-    }
-
-    /// The relay holds the doorbell it was asked for with `DORMANT asked`.
-    pub(crate) fn held(&self, asked: u32, now: Instant) -> Watch {
-        Watch {
-            network: self.network.clone(),
-            asked,
+    /// The relay holds the doorbell. `None` if the network changed since
+    /// it was asked.
+    pub(crate) fn held(&self, interval: Interval, now: Instant) -> Option<Watch> {
+        (interval.epoch == self.epoch).then_some(Watch {
+            interval,
             since: now,
             passes: 0,
-            moved: false,
-        }
+        })
     }
 
-    /// Whether `watch` tests the interval its network is learning.
-    fn tests(&self, watch: &Watch) -> bool {
-        self.fixed.is_none() && !watch.moved && watch.asked == self.cur(&watch.network)
+    /// The state `watch` tests, if it tests the interval now learned.
+    fn tested(&mut self, watch: &Watch) -> Option<&mut Learned> {
+        if self.fixed.is_some() || watch.interval != self.interval() {
+            return None;
+        }
+        Some(self.networks.entry(self.network.clone()).or_default())
     }
 
     /// A check got its `PONG`. True if the relay has to be asked again:
@@ -143,16 +152,15 @@ impl Keepalive {
     pub(crate) fn passed(&mut self, watch: &mut Watch, now: Instant) -> bool {
         let quiet = now.saturating_duration_since(mem::replace(&mut watch.since, now));
         // Sooner than the relay's probe: shows nothing about the interval.
-        if self.tests(watch) && quiet >= Duration::from_secs(u64::from(watch.asked)) {
+        if quiet >= watch.interval.duration()
+            && let Some(learned) = self.tested(watch)
+        {
             watch.passes += 1;
             if watch.passes >= PASSES {
-                self.networks
-                    .entry(watch.network.clone())
-                    .or_default()
-                    .grow();
+                learned.grow();
             }
         }
-        watch.moved || self.secs() != watch.asked
+        self.interval() != watch.interval
     }
 
     /// The path forgot the doorbell: reset, or no `PONG`. Blames the
@@ -161,21 +169,17 @@ impl Keepalive {
     /// shows the path keeps the connection that long.
     pub(crate) fn lost(&mut self, watch: &Watch, now: Instant) {
         let quiet = now.saturating_duration_since(watch.since);
-        if watch.passes > 0
-            || !self.tests(watch)
-            || quiet < Duration::from_secs(u64::from(watch.asked))
+        if watch.passes == 0
+            && quiet >= watch.interval.duration()
+            && let Some(learned) = self.tested(watch)
         {
-            return;
+            learned.shrink();
         }
-        self.networks
-            .entry(watch.network.clone())
-            .or_default()
-            .shrink();
     }
 
-    /// `REQ_RETRY`: the front end saw the network change, to `id` if it
-    /// says so.
+    /// `REQ_RETRY`: we are on another network, `id` if that is known.
     pub(crate) fn network_changed(&mut self, id: Option<&str>) {
+        self.epoch += 1;
         if let Some(id) = id {
             id.clone_into(&mut self.network);
         }
@@ -192,7 +196,7 @@ mod tests {
 
     /// The relay holds the doorbell at the interval `k` wants.
     fn park(k: &Keepalive, now: Instant) -> Watch {
-        k.held(k.secs(), now)
+        k.held(k.interval(), now).unwrap()
     }
 
     /// Pass `n` checks, each one check interval after the last. True if
@@ -216,7 +220,7 @@ mod tests {
     #[test]
     fn starts_at_nine_minutes_and_checks_later() {
         let k = Keepalive::new(None);
-        assert_eq!(k.secs(), 540);
+        assert_eq!(k.interval().secs, 540);
         assert_eq!(park(&k, Instant::now()).check_after(), secs(810));
     }
 
@@ -228,14 +232,14 @@ mod tests {
             let mut w = park(&k, now);
             assert!(!pass(&mut k, &mut w, &mut now, 2));
             assert!(pass(&mut k, &mut w, &mut now, 1));
-            assert_eq!(k.secs(), want);
+            assert_eq!(k.interval().secs, want);
         }
         let mut w = park(&k, now);
         assert!(
             !pass(&mut k, &mut w, &mut now, 4),
             "nothing above the ceiling"
         );
-        assert_eq!(k.secs(), MAX);
+        assert_eq!(k.interval().secs, MAX);
     }
 
     #[test]
@@ -259,14 +263,14 @@ mod tests {
     fn first_failure_shrinks_to_four_minutes() {
         let mut k = Keepalive::new(None);
         lose(&mut k);
-        assert_eq!(k.secs(), 240);
+        assert_eq!(k.interval().secs, 240);
         // 70 % once that is the smaller step, and never below the floor.
         lose(&mut k);
-        assert_eq!(k.secs(), 168);
+        assert_eq!(k.interval().secs, 168);
         lose(&mut k);
-        assert_eq!(k.secs(), MIN);
+        assert_eq!(k.interval().secs, MIN);
         lose(&mut k);
-        assert_eq!(k.secs(), MIN);
+        assert_eq!(k.interval().secs, MIN);
     }
 
     #[test]
@@ -278,17 +282,21 @@ mod tests {
         for (grown, bad_after) in [(810, 540), (769, 540)] {
             let mut w = park(&k, now);
             assert!(pass(&mut k, &mut w, &mut now, 3));
-            assert_eq!(k.secs(), grown);
+            assert_eq!(k.interval().secs, grown);
             lose(&mut k);
-            assert_eq!(k.secs(), bad_after, "back to the interval that held");
+            assert_eq!(
+                k.interval().secs,
+                bad_after,
+                "back to the interval that held"
+            );
         }
         let mut w = park(&k, now);
         assert!(pass(&mut k, &mut w, &mut now, 3));
-        assert_eq!(k.secs(), 730);
+        assert_eq!(k.interval().secs, 730);
         // `bad` survives any number of good rounds.
         let mut w = park(&k, now);
         assert!(!pass(&mut k, &mut w, &mut now, 9));
-        assert_eq!(k.secs(), 730);
+        assert_eq!(k.interval().secs, 730);
     }
 
     #[test]
@@ -298,7 +306,7 @@ mod tests {
         let mut w = park(&k, now);
         pass(&mut k, &mut w, &mut now, 1);
         k.lost(&w, now + w.check_after());
-        assert_eq!(k.secs(), 540);
+        assert_eq!(k.interval().secs, 540);
     }
 
     #[test]
@@ -308,21 +316,21 @@ mod tests {
         let late = now + secs(810);
         // Before the relay's first probe nothing tested the interval.
         k.lost(&park(&k, now), now + secs(539));
-        assert_eq!(k.secs(), 540);
+        assert_eq!(k.interval().secs, 540);
 
-        let mut w = park(&k, now);
-        w.moved();
+        let w = park(&k, now);
+        k.network_changed(None);
         k.lost(&w, late);
-        assert_eq!(k.secs(), 540);
+        assert_eq!(k.interval().secs, 540);
 
         // The old doorbell survived the change: asked again, it is
         // judged again.
         let mut w = park(&k, now);
-        w.moved();
+        k.network_changed(None);
         assert!(pass(&mut k, &mut w, &mut now, 1));
         let w = park(&k, now);
         k.lost(&w, now + w.check_after());
-        assert_eq!(k.secs(), 240);
+        assert_eq!(k.interval().secs, 240);
     }
 
     #[test]
@@ -330,14 +338,14 @@ mod tests {
         let mut k = Keepalive::new(None);
         k.network_changed(Some("lte"));
         lose(&mut k);
-        assert_eq!(k.secs(), 240);
+        assert_eq!(k.interval().secs, 240);
         k.network_changed(Some("home"));
-        assert_eq!(k.secs(), 540);
+        assert_eq!(k.interval().secs, 540);
         k.network_changed(Some("lte"));
-        assert_eq!(k.secs(), 240);
+        assert_eq!(k.interval().secs, 240);
         // No id: the network changed, to one we cannot name.
         k.network_changed(None);
-        assert_eq!(k.secs(), 240);
+        assert_eq!(k.interval().secs, 240);
     }
 
     #[test]
@@ -352,13 +360,12 @@ mod tests {
         // The search on "home" found nothing and the old doorbell stays.
         // The relay still probes it at 240 s.
         k.network_changed(Some("home"));
-        w.moved();
         assert!(pass(&mut k, &mut w, &mut now, 3), "ask for 540 s");
-        assert_eq!(k.secs(), 540, "two passes on lte do not grow home");
+        assert_eq!(k.interval().secs, 540, "two passes on lte do not grow home");
         k.lost(&w, now + w.check_after());
-        assert_eq!(k.secs(), 540);
+        assert_eq!(k.interval().secs, 540);
         k.network_changed(Some("lte"));
-        assert_eq!(k.secs(), 240);
+        assert_eq!(k.interval().secs, 240);
     }
 
     #[test]
@@ -369,6 +376,6 @@ mod tests {
         assert_eq!(w.check_after(), secs(45));
         assert!(!pass(&mut k, &mut w, &mut now, 5));
         k.lost(&park(&k, now), now + secs(45));
-        assert_eq!(k.secs(), 30);
+        assert_eq!(k.interval().secs, 30);
     }
 }

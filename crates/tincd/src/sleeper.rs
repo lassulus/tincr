@@ -9,7 +9,7 @@ use std::fmt::Debug;
 use std::hash::Hash;
 use std::time::{Duration, Instant};
 
-use crate::keepalive::{Keepalive, Watch};
+use crate::keepalive::{Interval, Keepalive, Watch};
 
 /// For a race to its first capable `ACK`, and for a relay's answer.
 pub(crate) const DEADLINE: Duration = Duration::from_secs(10);
@@ -126,14 +126,19 @@ pub(crate) struct Ctx<'a, P> {
     pub(crate) pong_timeout: Duration,
 }
 
+/// A connection on which we sent `DORMANT`.
+struct Link {
+    /// Only the last reply counts.
+    pending_replies: u32,
+    /// Sent with the last `DORMANT`.
+    interval: Interval,
+    /// What the doorbell has shown about its interval while held.
+    watch: Option<Watch>,
+}
+
 pub(crate) struct Sleeper<C, P> {
     state: State<C, P>,
-    /// `DORMANT` answers each connection owes us. Only the last counts.
-    owed: HashMap<C, u32>,
-    /// Seconds of the last `DORMANT` sent on a connection.
-    asked: HashMap<C, u32>,
-    /// What each held doorbell has shown about its interval.
-    watches: HashMap<C, Watch>,
+    links: HashMap<C, Link>,
     /// Peers that refused since the last retry or network change.
     refused: HashSet<P>,
     /// From each peer's last `ACK`.
@@ -153,9 +158,7 @@ where
             state: State::NoDoorbell {
                 retry_at: Some(now),
             },
-            owed: HashMap::new(),
-            asked: HashMap::new(),
-            watches: HashMap::new(),
+            links: HashMap::new(),
             refused: HashSet::new(),
             capable: HashMap::new(),
             backoff: BACKOFF_START,
@@ -191,7 +194,10 @@ where
             State::Parked {
                 bell,
                 check: Check::Sent(_),
-            } => self.watches.get(&bell.conn).map(Watch::check_after),
+            } => {
+                let watch = self.links.get(&bell.conn)?.watch.as_ref()?;
+                Some(watch.check_after())
+            }
             State::Parked { .. } | State::NoDoorbell { .. } => {
                 self.deadline().map(|at| at.saturating_duration_since(now))
             }
@@ -210,11 +216,11 @@ where
 
     /// Whether this is the doorbell or the connection being asked.
     pub(crate) fn names(&self, conn: C) -> bool {
-        let asked = match &self.state {
+        let candidate = match &self.state {
             State::Asking { bell, .. } => Some(bell),
             _ => None,
         };
-        asked
+        candidate
             .into_iter()
             .chain(self.doorbell())
             .any(|b| b.conn == conn)
@@ -241,7 +247,7 @@ where
             Event::Rung(conn) => {
                 if self.rings(conn) {
                     // The ring shows the doorbell works.
-                    self.watches.remove(&conn);
+                    self.take_watch(conn);
                     self.wake(&mut out);
                 }
             }
@@ -273,14 +279,15 @@ where
                     State::Racing { old, .. } | State::Asking { old, .. } => old.clone(),
                     State::Parked { bell, .. } => Some(bell.clone()),
                 };
-                if let Some(watch) = old.as_ref().and_then(|o| self.watches.get_mut(&o.conn)) {
-                    watch.moved();
-                }
                 self.reset_search();
                 self.race(ctx, old, &mut out);
             }
         }
         out
+    }
+
+    fn take_watch(&mut self, conn: C) -> Option<Watch> {
+        self.links.get_mut(&conn)?.watch.take()
     }
 
     fn reset_search(&mut self) {
@@ -289,12 +296,17 @@ where
     }
 
     fn ask(&mut self, conn: C, with_ack: bool, out: &mut Vec<Action<C, P>>) {
-        let secs = self.keepalive.secs();
-        *self.owed.entry(conn).or_default() += 1;
-        self.asked.insert(conn, secs);
+        let interval = self.keepalive.interval();
+        let link = self.links.entry(conn).or_insert(Link {
+            pending_replies: 0,
+            interval,
+            watch: None,
+        });
+        link.pending_replies += 1;
+        link.interval = interval;
         out.push(Action::Ask {
             conn,
-            secs,
+            secs: interval.secs,
             with_ack,
         });
     }
@@ -416,11 +428,11 @@ where
     }
 
     fn answer(&mut self, ctx: &Ctx<'_, P>, conn: C, answer: Answer, out: &mut Vec<Action<C, P>>) {
-        let Some(owed) = self.owed.get_mut(&conn).filter(|n| **n > 0) else {
+        let Some(link) = self.links.get_mut(&conn).filter(|l| l.pending_replies > 0) else {
             return;
         };
-        *owed -= 1;
-        if *owed > 0 {
+        link.pending_replies -= 1;
+        if link.pending_replies > 0 {
             return;
         }
         let (bell, old) = match &self.state {
@@ -430,23 +442,25 @@ where
             // Awake by now: our `AWAKE` settles it.
             _ => return,
         };
-        let (Answer::Held, Some(&asked)) = (answer, self.asked.get(&conn)) else {
+        if answer == Answer::Refused {
             self.refused.insert(bell.peer);
             return self.race(ctx, old, out);
+        }
+        let Some(watch) = self.keepalive.held(link.interval, ctx.now) else {
+            return;
         };
-        let watch = self.keepalive.held(asked, ctx.now);
         out.extend(old.iter().map(|o| Action::Close(o.conn)));
         self.backoff = BACKOFF_START;
         self.state = State::Parked {
             bell,
             check: Check::Due(ctx.now + watch.check_after()),
         };
-        self.watches.insert(conn, watch);
+        link.watch = Some(watch);
     }
 
     fn pong(&mut self, ctx: &Ctx<'_, P>, conn: C, out: &mut Vec<Action<C, P>>) {
         if self.state == State::Awake {
-            self.watches.remove(&conn);
+            self.take_watch(conn);
             return;
         }
         let State::Parked {
@@ -459,7 +473,7 @@ where
         if bell.conn != conn {
             return;
         }
-        let Some(watch) = self.watches.get_mut(&conn) else {
+        let Some(watch) = self.links.get_mut(&conn).and_then(|l| l.watch.as_mut()) else {
             return;
         };
         let changed = self.keepalive.passed(watch, ctx.now);
@@ -470,9 +484,7 @@ where
     }
 
     fn closed(&mut self, ctx: &Ctx<'_, P>, conn: C, dead: bool, out: &mut Vec<Action<C, P>>) {
-        self.owed.remove(&conn);
-        self.asked.remove(&conn);
-        let watch = self.watches.remove(&conn);
+        let watch = self.links.remove(&conn).and_then(|l| l.watch);
         match &mut self.state {
             State::Racing { old, .. } | State::Asking { old, .. }
                 if old.as_ref().is_some_and(|o| o.conn == conn) =>
@@ -518,7 +530,8 @@ where
                     *check = Check::Sent(ctx.now + ctx.pong_timeout);
                 }
                 Check::Sent(_) => {
-                    if let Some(watch) = self.watches.remove(&bell.conn) {
+                    let conn = bell.conn;
+                    if let Some(watch) = self.take_watch(conn) {
                         self.keepalive.lost(&watch, ctx.now);
                     }
                     self.race(ctx, None, out);
