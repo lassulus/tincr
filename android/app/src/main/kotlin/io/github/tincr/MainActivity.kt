@@ -79,10 +79,6 @@ class MainActivity : ComponentActivity() {
         // The list of recent apps sends the first intent once more.
         if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         intent.data?.takeIf { it.scheme == "tinc" }?.let { joiner.open(it.toString()) }
-        // adb/test entry. Consent must be pre-granted via appops.
-        if (intent.getBooleanExtra("autostart", false)) {
-            prepareAndStart()
-        }
     }
 
     override fun onResume() {
