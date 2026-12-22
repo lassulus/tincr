@@ -250,7 +250,7 @@ class VpnCore(private var enabled: Boolean) {
     private fun common(event: Event, out: MutableList<Action>) {
         when (event) {
             Event.Stop -> stop(null, out)
-            Event.Revoked -> stop("Android took the VPN permission away.", out)
+            Event.Revoked -> stop(REVOKED, out)
             is Event.Failed -> stop(event.reason, out)
             is Event.Exited -> stop(exitReason(event.code), out)
             // Android may recreate the service: `enabled` stays.
@@ -329,6 +329,7 @@ class VpnCore(private var enabled: Boolean) {
         "tincd exited ($code)" + lastLine?.let { ": $it" }.orEmpty()
 
     companion object {
+        const val REVOKED = "Android took the VPN permission away."
         const val RESTART_AFTER_MS = 60_000L
         const val CHECK_MS = 60_000L
         const val SECOND_CHECK_MS = 2_000L

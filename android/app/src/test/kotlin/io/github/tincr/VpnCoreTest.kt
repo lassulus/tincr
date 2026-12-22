@@ -62,7 +62,7 @@ class VpnCoreTest {
     fun everyCauseEndsTheSameWay() {
         val revoked = running().step(Event.Revoked, 0)
         assertEquals(off.map { it::class }, revoked.map { it::class })
-        assertTrue(Action.Publish(Phase.OFF, "Android took the VPN permission away.") in revoked)
+        assertTrue(Action.Publish(Phase.OFF, VpnCore.REVOKED) in revoked)
         val failed = VpnCore(enabled = false).run(Event.Start, Event.Failed("no tun"))
         assertTrue(Action.Publish(Phase.OFF, "no tun") in failed)
         assertEquals(off.map { it::class }, failed.map { it::class })

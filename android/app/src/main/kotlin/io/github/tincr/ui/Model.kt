@@ -1,5 +1,7 @@
 package io.github.tincr.ui
 
+import io.github.tincr.VpnCore
+
 // Sleeping: tincd is idle and wakes with the first packet for the network.
 enum class Link { Connected, Connecting, Sleeping, Off }
 
@@ -39,7 +41,14 @@ data class Notice(
             vpnSettings = true,
         )
 
-        fun stopped(reason: String) = Notice(
+        // Android reports both cases the same way.
+        private val Revoked = Notice(
+            "The VPN was turned off",
+            "Either in Android’s settings or because another VPN app took over. Tap the button to turn it on again.",
+            details = VpnCore.REVOKED,
+        )
+
+        fun stopped(reason: String) = if (reason == VpnCore.REVOKED) Revoked else Notice(
             "The VPN turned itself off",
             "Tap the button to try again. If it keeps happening, share a help report.",
             details = reason,
