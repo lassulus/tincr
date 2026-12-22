@@ -75,14 +75,22 @@ class TincrVpnService : VpnService() {
             current?.dispatch(Event.Stop)
             Tincd.reap(context.networkDir)
             // Android may still bring back a killed service.
-            context.getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(ENABLED, false).commit()
+            remember(context, false)
             change()
             published.value = VpnStatus()
+        }
+
+        private fun prefs(context: Context) = context.getSharedPreferences(PREFS, MODE_PRIVATE)
+
+        // Whether the user wants the VPN on. Outlives the process.
+        fun wanted(context: Context) = prefs(context).getBoolean(ENABLED, false)
+
+        fun remember(context: Context, on: Boolean) {
+            prefs(context).edit().putBoolean(ENABLED, on).commit()
         }
     }
 
     private val dir by lazy { networkDir }
-    private val prefs by lazy { getSharedPreferences(PREFS, MODE_PRIVATE) }
 
     // From here to the alarm, only the worker thread reads and writes.
     private lateinit var core: VpnCore
@@ -116,7 +124,7 @@ class TincrVpnService : VpnService() {
     override fun onCreate() {
         super.onCreate()
         handler.post {
-            core = VpnCore(prefs.getBoolean(ENABLED, false))
+            core = VpnCore(wanted(this))
             current = this
         }
     }
@@ -193,7 +201,7 @@ class TincrVpnService : VpnService() {
             is Action.Release -> synchronized(locks) {
                 need(locks.release(action.purpose, SystemClock.elapsedRealtime()))
             }
-            is Action.Remember -> prefs.edit().putBoolean(ENABLED, action.enabled).commit()
+            is Action.Remember -> remember(this, action.enabled)
             // Only a running service can ask about lockdown.
             is Action.Publish -> {
                 val up = action.phase == VpnCore.Phase.ON || action.phase == VpnCore.Phase.ASLEEP
