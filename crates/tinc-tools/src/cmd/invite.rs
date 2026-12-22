@@ -48,6 +48,7 @@
 
 use std::fs;
 use std::io::{ErrorKind, Write};
+use std::net::IpAddr;
 use std::path::Path;
 use std::process::Command;
 use std::thread;
@@ -110,6 +111,11 @@ pub struct InviteResult {
     /// emit "please restart daemon" — daemon won't load the new key
     /// until it does.
     pub key_is_new: bool,
+    /// The invitation gives the invitee an address (`Ifconfig`). The phone
+    /// app needs one, since nobody can write a `tinc-up` there.
+    pub has_address: bool,
+    /// Without a `Subnet` the invitee does not announce its address.
+    pub has_subnet: bool,
 }
 
 /// `tinc invite [-e KEY=VAL] [--replace] NODENAME`. With `replace`,
@@ -263,13 +269,44 @@ pub fn invite(
     hook_env.extend(headers.replace.as_deref().map(|k| ("REPLACE", k)));
     hook_env.extend(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
     let hook = run_created_hook(paths, &inv_path, &hook_env)
-        .and_then(|()| hoist_appended(&inv_path, &body));
-    if let Err(e) = hook {
+        .and_then(|()| hoist_appended(&inv_path, &body))
+        .and_then(|()| fs::read_to_string(&inv_path).map_err(io_err(&inv_path)));
+    let invitation = hook.inspect_err(|_| {
         let _ = fs::remove_file(&inv_path);
-        return Err(e);
-    }
+    })?;
 
-    Ok(InviteResult { url, key_is_new })
+    Ok(InviteResult {
+        url,
+        key_is_new,
+        has_address: invitee_values(&invitation, "Ifconfig").any(is_usable_address),
+        has_subnet: invitee_values(&invitation, "Subnet").next().is_some(),
+    })
+}
+
+/// Up to the next `Name`, where `tinc join` stops too.
+fn invitee_values<'a>(invitation: &'a str, key: &str) -> impl Iterator<Item = &'a str> {
+    let mut invitee = None;
+    invitation
+        .lines()
+        .map(|line| tinc_conf::split_kv(line.trim_end()))
+        .take_while(move |(k, v)| !k.eq_ignore_ascii_case("Name") || invitee.get_or_insert(*v) == v)
+        .filter(move |(k, _)| k.eq_ignore_ascii_case(key))
+        .map(|(_, value)| value)
+}
+
+/// Whether Android takes it as the address of a VPN.
+fn is_usable_address(s: &str) -> bool {
+    let Some((ip, prefix)) = s.split_once('/') else {
+        return false;
+    };
+    let Ok(ip) = ip.parse::<IpAddr>() else {
+        return false;
+    };
+    if ip.is_unspecified() || ip.is_loopback() {
+        return false;
+    }
+    let max = if ip.is_ipv4() { 32 } else { 128 };
+    prefix.parse::<u8>().is_ok_and(|p| p <= max)
 }
 
 /// What a phone opens or scans. `tinc join` takes it too.
@@ -911,6 +948,7 @@ mod tests {
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
 
         let r = invite(&paths, None, "bob", false, &[], SystemTime::now()).unwrap();
+        assert_eq!((r.has_address, r.has_subnet), (false, true));
 
         let body = only_invitation(&cd);
         let chunk1 = body.split(SEPARATOR).next().unwrap();
@@ -921,6 +959,22 @@ mod tests {
             )),
             "{body}"
         );
+    }
+
+    #[test]
+    fn address_must_be_in_the_invitees_part() {
+        let host = "Name = alice\nIfconfig = 10.0.0.1/24\n";
+        let with = |line: &str| {
+            let invitation = format!("Name = bob\n{line}\n{SEPARATOR}\n{host}");
+            invitee_values(&invitation, "Ifconfig").any(is_usable_address)
+        };
+        assert!(with("ifconfig=10.0.0.7/24 "));
+        assert!(with("Ifconfig = fd00::7/64"));
+        assert!(!with("Ifconfig = dhcp"));
+        assert!(!with("Ifconfig = 10.0.0.7/33"));
+        assert!(!with("Ifconfig = 0.0.0.0/24"));
+        assert!(!with("Name = carol\nIfconfig = 10.0.0.8/24"));
+        assert!(!with("Subnet = 10.0.0.7/32"));
     }
 
     #[test]

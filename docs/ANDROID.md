@@ -1,0 +1,66 @@
+# Android
+
+To add a phone to your network, run `tinc invite` on one of your nodes and
+scan the QR code with the [app](../README.md#android). A small script on
+that node decides which address the phone gets.
+
+The examples continue the [quickstart](QUICKSTART.md): the network is
+called `myvpn` and uses `10.20.0.0/24`.
+
+## Choose an address
+
+Create `/etc/tinc/myvpn/invitation-created` on the node that invites the
+phone:
+
+```sh
+#!/bin/sh
+case $NODE in
+  phone) ip=10.20.0.7 ;;
+  *) exit 0 ;;
+esac
+cat >> "$INVITATION_FILE" <<EOF
+Ifconfig = $ip/24
+Subnet = $ip/32
+EOF
+```
+
+Then make it executable:
+
+```sh
+chmod +x /etc/tinc/myvpn/invitation-created
+```
+
+`tinc invite` runs the script each time and sends the added lines to the
+phone. To add a second phone, give it its own line under `case`.
+
+- `Ifconfig` sets the phone's address. With `/24`, the phone reaches all of
+  `10.20.0.0/24` through the VPN.
+- `Subnet` tells the other nodes that this address belongs to the phone.
+- `Route = 192.168.5.0/24` is optional. Use it to reach a network behind
+  one of your nodes. That node needs the same range as its `Subnet`.
+
+## Invite the phone
+
+```sh
+tinc -n myvpn invite phone
+```
+
+Scan the QR code with the app, or open the `tinc://join/` link on the
+phone. If you see neither, the command tells you what is missing.
+
+The phone connects to the node that invited it, so tincd must be running
+there and [its port must be open](FIREWALL.md).
+
+An invitation works once and expires after a week. Keep it private: whoever
+uses it first joins your network.
+
+## Replace a phone
+
+A new phone can take over the name and address of the old one. Do the same
+after reinstalling the app, which deletes the phone's key.
+
+```sh
+tinc -n myvpn invite --replace phone
+```
+
+Once the new phone has joined, this node refuses the old one.

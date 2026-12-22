@@ -148,7 +148,17 @@ followed by
 Generate an invitation URL for
 .Ar NODE
 and print it to stdout.
-On a terminal, also show it as a link and a QR code for the Android app.
+On a terminal, also show it as a link and a QR code for the Android app,
+provided that the invitation has an
+.Li Ifconfig = Ar ADDRESS Ns / Ns Ar PREFIX
+line.
+The app takes the phone's address from there and cannot join without it.
+The phone also needs a
+.Li Subnet
+line with that address, or it connects but gets no traffic.
+Let the
+.Pa invitation-created
+script add both, see below.
 Each
 .Fl e
 is stored in the invitation and exported to the

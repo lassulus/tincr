@@ -36,8 +36,8 @@ nix build github:Mic92/tincr#packages.x86_64-linux.tincd
 - **F-Droid:** add the repository
   `https://tincr.github.io/tincr/repo?fingerprint=E3B370C2EC784B15CA4FC254B74EE6EF5786E3FB5FE1E4A0391BA56DA637EF12`.
 
-Both offer the same APK. To join a network, scan the QR code that
-`tinc invite NODE` shows on an existing node.
+Both offer the same APK. [docs/ANDROID.md](docs/ANDROID.md) shows how to
+add a phone to your network.
 
 ## Getting started
 
@@ -104,6 +104,7 @@ Everything tinc 1.1 does, plus:
 | Topic | Read |
 |---|---|
 | First mesh setup | [docs/QUICKSTART.md](docs/QUICKSTART.md) |
+| Adding an Android phone | [docs/ANDROID.md](docs/ANDROID.md) |
 | Day-to-day operation: reloads, logs, `tinc` cheatsheet | [docs/OPERATING.md](docs/OPERATING.md) |
 | Debugging a broken mesh | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) |
 | Firewall configuration | [docs/FIREWALL.md](docs/FIREWALL.md) |

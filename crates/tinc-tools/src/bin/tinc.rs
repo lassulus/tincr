@@ -530,10 +530,26 @@ fn cmd_invite(paths: &Paths, g: &Globals, args: &[String]) -> Result<(), CmdErro
     // The URL is the secret. stdout only.
     println!("{}", *r.url);
     if io::stdout().is_terminal() {
+        let fix = format!(
+            "Let {} add one, see tinc(8), then invite {invitee} again.",
+            paths.confbase.join("invitation-created").display()
+        );
+        if !r.has_address {
+            println!(
+                "\nNo link for a phone: this invitation has no Ifconfig address for {invitee}.\n{fix}"
+            );
+            return Ok(());
+        }
         let link = cmd::invite::app_link(&r.url);
         println!("\nOn a phone, open {link}");
         if let Some(code) = cmd::invite::qr_code(&link) {
             println!("or scan this with the tincr app:\n\n{code}");
+        }
+        if !r.has_subnet {
+            println!(
+                "\nThis invitation has no Subnet for {invitee}. Unless other nodes know it, \
+                 {invitee} connects but gets no traffic.\n{fix}"
+            );
         }
     }
     Ok(())
