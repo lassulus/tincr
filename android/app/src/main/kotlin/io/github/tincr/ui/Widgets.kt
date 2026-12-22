@@ -104,12 +104,16 @@ fun BigButton(label: String, icon: ImageVector, primary: Boolean, onClick: () ->
 fun Card(onClick: (() -> Unit)? = null, content: @Composable RowScope.() -> Unit) {
     val shape = RoundedCornerShape(16.dp)
     Surface(
-        Modifier.fillMaxWidth().clip(shape).then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
+        Modifier.fillMaxWidth().clip(shape)
+            .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier),
         shape = shape, color = palette.card, border = BorderStroke(1.dp, palette.line),
     ) {
         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, content = content)
     }
 }
+
+@Composable
+fun Chevron() = Text("›", color = palette.muted, fontSize = 18.sp)
 
 @Composable
 fun Muted(text: String, modifier: Modifier = Modifier, align: TextAlign = TextAlign.Center) {

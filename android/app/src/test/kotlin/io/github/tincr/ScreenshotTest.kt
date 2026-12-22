@@ -7,7 +7,6 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import com.github.takahirom.roborazzi.captureRoboImage
-import io.github.tincr.ui.AlreadyJoinedDialog
 import io.github.tincr.ui.CameraDeniedDialog
 import io.github.tincr.ui.Device
 import io.github.tincr.ui.HomeState
@@ -15,11 +14,14 @@ import io.github.tincr.ui.JoinError
 import io.github.tincr.ui.JoinScreen
 import io.github.tincr.ui.JoinState
 import io.github.tincr.ui.JoinStep
+import io.github.tincr.ui.LeaveDialog
 import io.github.tincr.ui.Link
 import io.github.tincr.ui.LogScreen
 import io.github.tincr.ui.MainScreen
 import io.github.tincr.ui.Notice
 import io.github.tincr.ui.OnboardingScreen
+import io.github.tincr.ui.SettingsScreen
+import io.github.tincr.ui.SettingsState
 import io.github.tincr.ui.Tab
 import io.github.tincr.ui.TincrTheme
 import org.junit.Rule
@@ -42,7 +44,6 @@ class ScreenshotTest {
     private val family = HomeState(
         network = "Family network",
         link = Link.Connected,
-        inviter = "Jörg",
         devices = listOf(
             Device("Jörg’s server", online = true),
             Device("Mama’s phone", online = true, self = true),
@@ -65,9 +66,10 @@ class ScreenshotTest {
     @Test fun onboarding() = shot("1_onboarding") { OnboardingScreen({}, {}) }
     private val join = JoinState(open = true, link = "tinc://join/example.org/" + "x".repeat(48))
 
-    private fun joinShot(name: String, state: JoinState) = shot(name) { JoinScreen(state, {}, {}, {}) }
+    private fun joinShot(name: String, state: JoinState, current: String? = null) = shot(name) { JoinScreen(state, current, {}, {}, {}, {}) }
 
     @Test fun joinIdle() = joinShot("1_join", join)
+    @Test fun joinEmpty() = joinShot("1_join_empty", JoinState(open = true))
     @Test fun joinError() {
         val details = "Connecting to example.org port 655...\nCould not connect to 192.0.2.1:655: Connection refused (os error 111)"
         joinShot("1_join_error", join.copy(error = JoinError(JoinError.UNREACHABLE, details)))
@@ -76,7 +78,12 @@ class ScreenshotTest {
     }
     @Test fun joining() = joinShot("1_joining", join.copy(step = JoinStep.JOINING))
     @Test fun cameraDenied() = shot("1_camera_denied", dialog = true) { CameraDeniedDialog({}, {}, {}) }
-    @Test fun alreadyJoined() = shot("2_already_joined", dialog = true) { AlreadyJoinedDialog("Family network") {} }
+    @Test fun joinOther() = joinShot("1_join_other", join, "Family network")
+    @Test fun leave() = shot("5_leave", dialog = true) { LeaveDialog("Family network", {}, {}) }
+    @Test fun settings() = shot("5_settings") {
+        val state = SettingsState("Family network", "mamas_phone", listOf("10.20.0.7", "fd00::7"), "server", "0.1.0")
+        SettingsScreen(state, false, null, {}, {}, {}, {})
+    }
     @Test fun homeConnected() = shot("2_home_connected") { main(family, Tab.Home) }
     @Test fun homeOff() = shot("2_home_off") { main(family.copy(link = Link.Off), Tab.Home) }
     @Test fun homeConnecting() = shot("2_home_connecting") { main(family.copy(link = Link.Connecting), Tab.Home) }

@@ -4,10 +4,12 @@ import io.github.tincr.ui.JoinError
 import io.github.tincr.ui.JoinState
 import io.github.tincr.ui.JoinStep
 import java.io.File
+import java.io.IOException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -23,6 +25,13 @@ class JoinerTest {
     private val link = "tinc://join/h:1/" + "A".repeat(48)
     private var online = true
 
+    // What was in place when the VPN had to stop.
+    private val stops = mutableListOf<String?>()
+
+    private var whileStopped = {}
+
+    private fun File.readTextOrNull() = if (isFile) readText() else null
+
     // $3 is the directory tinc writes to.
     private val receive = """
         printf 'Name = phone\nIfconfig = 10.0.0.2/24\n' > "$3/invitation-data"
@@ -33,7 +42,11 @@ class JoinerTest {
         val tinc = File(folder.root, "tinc")
         tinc.writeText("#!/bin/sh\n" + script.trimIndent())
         tinc.setExecutable(true)
-        return Joiner(dir, tinc) { online }
+        return Joiner(dir, tinc, { online }) { change ->
+            stops += File(dir, "tinc.conf").readTextOrNull()
+            whileStopped()
+            change()
+        }
     }
 
     private fun Joiner.await(what: (JoinState) -> Boolean): JoinState =
@@ -116,5 +129,77 @@ class JoinerTest {
 
         assertTrue(joiner("exit 1").await { it.step == JoinStep.IDLE }.joined)
         assertTrue(File(dir, "vpn.conf").isFile)
+    }
+
+    @Test
+    fun theOldNetworkStaysUntilTheNewOneIsThere() {
+        dir.mkdirs()
+        File(dir, "tinc.conf").writeText("old")
+        assertEquals(JoinError.REFUSED, joiner("exit 3").fail().text)
+        assertEquals("old", File(dir, "tinc.conf").readText())
+        assertEquals(emptyList<String>(), stops)
+
+        val j = joiner(receive)
+        j.start()
+        assertEquals(JoinState(joined = true), j.await { it.step == JoinStep.IDLE })
+        assertEquals(listOf<String?>("old"), stops)
+        assertEquals("address 10.0.0.2/24\n", File(dir, "vpn.conf").readText())
+
+        j.leave()
+        assertEquals(JoinState(), j.await { it.step == JoinStep.IDLE })
+        assertEquals(emptyList<File>(), folder.root.listFiles()!!.filter { it.name.startsWith("default") })
+    }
+
+    @Test
+    fun leavingThatFailsSaysSo() {
+        dir.mkdirs()
+        File(dir, "tinc.conf").writeText("old")
+        val j = joiner("exit 1")
+        File(folder.root, "default.old/x").mkdirs()
+        j.leave()
+        val end = j.await { it.step == JoinStep.IDLE }
+        assertEquals(true to JoinError.NOT_LEFT, end.joined to end.error?.text)
+    }
+
+    @Test
+    fun aChangeThatFailsPutsTheOldNetworkBack() {
+        dir.mkdirs()
+        File(dir, "tinc.conf").writeText("old")
+        whileStopped = { tmp.deleteRecursively() }
+        assertEquals(JoinError.FAILED, joiner(receive).fail().text)
+        assertEquals("old", File(dir, "tinc.conf").readText())
+    }
+
+    @Test
+    fun theKeyOfALeftNetworkIsGoneAfterADeath() {
+        val old = File(folder.root, "default.old").apply { mkdirs() }
+        File(old, "ed25519_key.priv").writeText("secret")
+        joiner("exit 1")
+        assertFalse(old.exists())
+    }
+
+    @Test
+    fun theLinkOfAJoinComesBackOnlyIfItIsNotOver() {
+        joiner("exit 1").fail()
+        val unfinished = joiner(receive)
+        unfinished.restore(null)
+        assertEquals(JoinState(open = true, link = link), unfinished.state.value)
+        unfinished.start()
+        unfinished.await { it.joined }
+
+        val finished = joiner("exit 1")
+        finished.restore(null)
+        assertEquals(JoinState(joined = true), finished.state.value)
+    }
+
+    @Test
+    fun aCompleteJoinIsNotLostIfItCannotTakeItsPlace() {
+        val j = joiner(receive)
+        whileStopped = { throw IOException() }
+        assertEquals(JoinError.FAILED, j.fail().text)
+        whileStopped = {}
+        File(folder.root, "tinc").writeText("#!/bin/sh\nexit 3")
+        j.start()
+        assertTrue(j.await { it.step == JoinStep.IDLE }.joined)
     }
 }

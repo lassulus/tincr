@@ -22,7 +22,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import io.github.tincr.VpnCore.Phase
-import io.github.tincr.ui.AlreadyJoinedDialog
 import io.github.tincr.ui.CameraDeniedDialog
 import io.github.tincr.ui.Device
 import io.github.tincr.ui.HomeState
@@ -34,6 +33,8 @@ import io.github.tincr.ui.MainScreen
 import io.github.tincr.ui.Notice
 import io.github.tincr.ui.OnboardingScreen
 import io.github.tincr.ui.ScanScreen
+import io.github.tincr.ui.SettingsScreen
+import io.github.tincr.ui.SettingsState
 import io.github.tincr.ui.Tab
 import io.github.tincr.ui.TincrTheme
 import kotlinx.coroutines.Dispatchers
@@ -42,6 +43,8 @@ import kotlinx.coroutines.withContext
 
 private const val LINK = "link"
 private const val SCANNING = "scanning"
+
+private enum class Page { MAIN, SETTINGS, LOG }
 
 class MainActivity : ComponentActivity() {
     // Answered in onResume, which follows: until then the app may still
@@ -67,7 +70,7 @@ class MainActivity : ComponentActivity() {
             handle(intent)
         } else {
             scanning = savedInstanceState.getBoolean(SCANNING)
-            savedInstanceState.getString(LINK)?.let(joiner::restore)
+            if (savedInstanceState.containsKey(LINK)) Joiner.restore(this, savedInstanceState.getString(LINK))
         }
     }
 
@@ -79,7 +82,8 @@ class MainActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean(SCANNING, scanning)
-        joiner.state.value.let { if (it.open && !it.joined) outState.putString(LINK, it.link) }
+        val join = joiner.state.value
+        if (join.open) outState.putString(LINK, join.link.takeIf { join.step != JoinStep.JOINING })
     }
 
     private fun handle(intent: Intent) {
@@ -113,12 +117,12 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun App() {
+        val join by joiner.state.collectAsState()
         var tab by rememberSaveable { mutableStateOf(Tab.Home) }
-        var advanced by rememberSaveable { mutableStateOf(false) }
-        var log by remember { mutableStateOf("") }
+        // Joining or leaving a network starts over.
+        var page by rememberSaveable(join.joined) { mutableStateOf(Page.MAIN) }
         val status by TincrVpnService.status.collectAsState()
         var nodes by remember { mutableStateOf(emptyMap<String, Boolean>()) }
-        val join by joiner.state.collectAsState()
         var cameraDenied by rememberSaveable { mutableStateOf(false) }
         val camera = rememberLauncherForActivityResult(RequestPermission()) { granted ->
             if (granted) scanning = true else cameraDenied = true
@@ -133,20 +137,7 @@ class MainActivity : ComponentActivity() {
                 delay(pollDelayMillis(status.phase, anyPeer(nodes)) ?: break)
             }
         }
-        LaunchedEffect(advanced, shown) {
-            while (advanced && shown) {
-                log = withContext(Dispatchers.IO) { DaemonLog(networkDir).tail(200) }
-                delay(2000)
-            }
-        }
-        val state = remember(status, nodes, join.joined, refusal) { homeState(status, nodes) }
-        if (!join.joined && join.open) {
-            val back = { if (join.step == JoinStep.IDLE) joiner.close() else joiner.cancel() }
-            BackHandler(onBack = back)
-            JoinScreen(join, onLink = joiner::edit, onJoin = joiner::start, onBack = back)
-            return
-        }
-        if (!join.joined && scanning) {
+        if (scanning) {
             var wrongCode by remember { mutableStateOf(false) }
             BackHandler { scanning = false }
             ScanScreen(
@@ -166,45 +157,77 @@ class MainActivity : ComponentActivity() {
             )
             return
         }
+        if (cameraDenied) {
+            CameraDeniedDialog(
+                onSettings = {
+                    cameraDenied = false
+                    startActivity(
+                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)),
+                    )
+                },
+                onLink = {
+                    cameraDenied = false
+                    joiner.open()
+                },
+                onDismiss = { cameraDenied = false },
+            )
+        }
+        val scan = { camera.launch(Manifest.permission.CAMERA) }
+        val config = remember(join.joined, join.step) { NetworkConfig.load(networkDir) }
+        val network = config.network ?: "your network"
+        if (join.open && join.step != JoinStep.LEAVING) {
+            val back = { if (join.step == JoinStep.IDLE) joiner.close() else joiner.cancel() }
+            BackHandler(onBack = back)
+            JoinScreen(join, network.takeIf { join.joined }, joiner::edit, scan, joiner::start, back)
+            return
+        }
         if (!join.joined) {
-            OnboardingScreen(onScan = { camera.launch(Manifest.permission.CAMERA) }, onLink = { joiner.open() })
-            if (cameraDenied) {
-                CameraDeniedDialog(
-                    onSettings = {
-                        cameraDenied = false
-                        startActivity(
-                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)),
-                        )
+            OnboardingScreen(onScan = scan, onLink = { joiner.open() })
+            return
+        }
+        // Nothing else to do until it is over.
+        when (if (join.step == JoinStep.LEAVING) Page.SETTINGS else page) {
+            Page.MAIN -> {
+                BackHandler(tab != Tab.Home) { tab = Tab.Home }
+                MainScreen(
+                    remember(status, nodes, config, refusal) { homeState(config, network, status, nodes) },
+                    tab, onTab = { tab = it },
+                    // Stopping shows as off, so a tap then means on.
+                    onToggle = {
+                        if (status.phase == Phase.OFF || status.phase == Phase.STOPPING) prepareAndStart() else stop()
                     },
-                    onLink = {
-                        cameraDenied = false
-                        joiner.open()
-                    },
-                    onDismiss = { cameraDenied = false },
+                    onHelpReport = { sendHelpReport(DaemonLog(networkDir).tail(200)) },
+                    onSettings = { page = Page.SETTINGS },
+                    onVpnSettings = { startActivity(Intent(Settings.ACTION_VPN_SETTINGS)) },
                 )
             }
-            return
+            Page.SETTINGS -> {
+                BackHandler(join.step != JoinStep.LEAVING) { page = Page.MAIN }
+                SettingsScreen(
+                    SettingsState(
+                        network, config.name.orEmpty(), config.addresses.map { it.address },
+                        config.inviter ?: "unknown", version(),
+                    ),
+                    leaving = join.step == JoinStep.LEAVING, error = join.error,
+                    onJoinOther = { joiner.open() }, onLog = { page = Page.LOG },
+                    onLeave = joiner::leave, onBack = { page = Page.MAIN },
+                )
+            }
+            Page.LOG -> {
+                var log by remember { mutableStateOf("") }
+                LaunchedEffect(shown) {
+                    while (shown) {
+                        log = withContext(Dispatchers.IO) { DaemonLog(networkDir).tail(200) }
+                        delay(2000)
+                    }
+                }
+                BackHandler { page = Page.SETTINGS }
+                LogScreen(log, onBack = { page = Page.SETTINGS })
+            }
         }
-        if (join.open) {
-            AlreadyJoinedDialog(NetworkConfig.load(networkDir).network ?: "a network", onDismiss = joiner::close)
-        }
-        if (advanced) {
-            BackHandler { advanced = false }
-            LogScreen(log, onBack = { advanced = false })
-            return
-        }
-        BackHandler(tab != Tab.Home) { tab = Tab.Home }
-        MainScreen(
-            state, tab, onTab = { tab = it },
-            // Stopping shows as off, so a tap then means on.
-            onToggle = {
-                if (status.phase == Phase.OFF || status.phase == Phase.STOPPING) prepareAndStart() else stop()
-            },
-            onHelpReport = { sendHelpReport(DaemonLog(networkDir).tail(200)) },
-            onSettings = { advanced = true },
-            onVpnSettings = { startActivity(Intent(Settings.ACTION_VPN_SETTINGS)) },
-        )
     }
+
+    private fun version() = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
 
     private fun anyPeer(nodes: Map<String, Boolean>): Boolean {
         val self = TincConf.name(networkDir)
@@ -213,8 +236,12 @@ class MainActivity : ComponentActivity() {
 
     // Connected once any peer is reachable, so the ring does not turn
     // green on a daemon that is up but alone.
-    private fun homeState(status: VpnStatus, nodes: Map<String, Boolean>): HomeState {
-        val cfg = NetworkConfig.load(networkDir)
+    private fun homeState(
+        cfg: NetworkConfig,
+        network: String,
+        status: VpnStatus,
+        nodes: Map<String, Boolean>,
+    ): HomeState {
         val self = cfg.name
         val devices = cfg.hosts.map { Device(it, online = nodes[it] == true, self = it == self) }
         val link = when (status.phase) {
@@ -224,10 +251,9 @@ class MainActivity : ComponentActivity() {
             Phase.ON -> if (anyPeer(nodes)) Link.Connected else Link.Connecting
         }
         return HomeState(
-            network = cfg.network ?: "tincr",
+            network = network,
             link = link,
             devices = devices,
-            inviter = cfg.inviter ?: "the person who invited you",
             notice = when {
                 status.lockdown -> Notice.Lockdown
                 status.phase != Phase.OFF -> null

@@ -15,26 +15,36 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 
-// Owns the only join of the app. Activities come and go while it runs. They
-// call it on the main thread.
+// Owns which network the app is in: the only join, and leaving. Activities
+// come and go meanwhile. They call it on the main thread.
 //
 // `tinc` works in `tmp` and can be killed at any time. It writes tinc.conf
 // there last, once this device is a member, so that file alone decides whether
 // we joined. Until then `tmp` stays for the next try with the same link.
-class Joiner(private val dir: File, private val tinc: File, private val online: () -> Boolean) {
+class Joiner(
+    private val dir: File,
+    private val tinc: File,
+    private val online: () -> Boolean,
+    // Runs a change of `dir` with the VPN off, and keeps it off meanwhile.
+    private val whileStopped: (() -> Unit) -> Unit,
+) {
     private val tmp = File(dir.parentFile, dir.name + ".join")
     private val linkOfTmp = File(tmp, "join.link")
     private val log = File(tmp, "join.log")
+    private val old = File(dir.parentFile, dir.name + ".old")
     private val mutable = MutableStateFlow(JoinState(joined = File(dir, "tinc.conf").isFile))
     val state: StateFlow<JoinState> = mutable
     @Volatile private var cancelled = false
 
     init {
-        if (!state.value.joined && tmp.exists()) {
-            if (linkOfTmp.isFile) open("tinc://join/" + linkOfTmp.readText())
+        // Has a private key. Left behind if the app died while leaving.
+        old.deleteRecursively()
+        if (tmp.exists()) {
+            if (linkOfTmp.isFile) edit("tinc://join/" + linkOfTmp.readText())
             // tinc can outlive the app, but not for long.
             if (received() || orphans().isNotEmpty()) {
-                work {
+                open()
+                join {
                     await({ orphans().isNotEmpty() }) { orphans().forEach { sendSignal(it, SIGNAL_KILL) } }
                     if (!received()) throw JoinError(JoinError.FAILED, "The app was closed while joining.")
                 }
@@ -44,27 +54,28 @@ class Joiner(private val dir: File, private val tinc: File, private val online: 
 
     // A running join keeps its link.
     fun open(link: String? = null) = mutable.update {
-        if (it.step != JoinStep.IDLE) it.copy(open = true)
+        if (it.step == JoinStep.JOINING) it.copy(open = true)
         else it.copy(open = true, link = link ?: it.link, error = null)
     }
 
-    // For an activity that is rebuilt, maybe in a new process.
-    fun restore(link: String) {
-        if (state.value.let { !it.joined && !it.open }) open(link)
+    // The join screen was open when the process died. Null: a join ran, so
+    // its link is here again, unless the join is over.
+    internal fun restore(link: String?) {
+        if (link != null || state.value.link.isNotEmpty()) open(link)
     }
 
     fun edit(link: String) = mutable.update { it.copy(link = link, error = null) }
 
-    fun close() = mutable.update { it.copy(open = false) }
+    fun close() = mutable.update { it.copy(open = false, error = null) }
 
     fun start() {
-        if (state.value.joined || state.value.step != JoinStep.IDLE) return
+        if (state.value.step != JoinStep.IDLE) return
         val url = Join.parseLink(state.value.link)
         if (url == null) {
             mutable.update { it.copy(error = JoinError(JoinError.INCOMPLETE, "")) }
             return
         }
-        work {
+        join {
             if (!linkOfTmp.isFile || linkOfTmp.readText() != url) {
                 tmp.deleteRecursively()
                 tmp.mkdirs()
@@ -79,19 +90,31 @@ class Joiner(private val dir: File, private val tinc: File, private val online: 
         cancelled = true
     }
 
-    private fun work(receive: () -> Unit) {
+    fun leave() {
+        if (state.value.step != JoinStep.IDLE) return
+        work(JoinStep.LEAVING, JoinError.NOT_LEFT) {
+            replace {}
+            mutable.update { JoinState(open = it.open, link = it.link) }
+        }
+    }
+
+    private fun join(receive: () -> Unit) = work(JoinStep.JOINING, JoinError.FAILED) {
+        receive()
         cancelled = false
-        mutable.update { it.copy(step = JoinStep.JOINING, error = null) }
+        adopt()
+        mutable.value = JoinState(joined = true)
+    }
+
+    private fun work(step: JoinStep, failed: String, job: () -> Unit) {
+        cancelled = false
+        mutable.update { it.copy(step = step, error = null) }
         thread(name = "joiner", isDaemon = true) {
             try {
-                receive()
-                cancelled = false
-                adopt()
-                mutable.value = JoinState(joined = true)
+                job()
             } catch (e: JoinError) {
                 stopped(e)
             } catch (e: IOException) {
-                stopped(JoinError(JoinError.FAILED, e.toString()))
+                stopped(JoinError(failed, e.toString()))
             }
         }
     }
@@ -135,14 +158,33 @@ class Joiner(private val dir: File, private val tinc: File, private val online: 
             tmp.deleteRecursively()
             throw e
         }
-        linkOfTmp.delete()
-        log.delete()
-        dir.deleteRecursively()
-        Files.move(tmp.toPath(), dir.toPath())
+        replace { Files.move(tmp.toPath(), dir.toPath()) }
+        for (file in listOf(linkOfTmp, log)) File(dir, file.name).delete()
+    }
+
+    // Renames, so that a network is there or gone, never in between.
+    private fun replace(next: () -> Unit) {
+        whileStopped {
+            synchronized(HostsBundle.lock) {
+                if (dir.exists()) Files.move(dir.toPath(), old.toPath())
+                try {
+                    next()
+                } catch (e: IOException) {
+                    old.renameTo(dir)
+                    throw e
+                }
+            }
+        }
+        old.deleteRecursively()
     }
 
     companion object {
         private var shared: Joiner? = null
+
+        // An activity that is rebuilt in the same process has nothing to add.
+        fun restore(context: Context, link: String?) {
+            if (shared == null) get(context).restore(link)
+        }
 
         fun get(context: Context): Joiner = shared ?: run {
             val app = context.applicationContext
@@ -150,7 +192,9 @@ class Joiner(private val dir: File, private val tinc: File, private val online: 
             Joiner(
                 app.networkDir,
                 File(app.applicationInfo.nativeLibraryDir, "libtinc.so"),
-            ) { connectivity.activeNetwork != null }
+                online = { connectivity.activeNetwork != null },
+                whileStopped = { change -> TincrVpnService.whileStopped(app, change) },
+            )
         }.also { shared = it }
     }
 }

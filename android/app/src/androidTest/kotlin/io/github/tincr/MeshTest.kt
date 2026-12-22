@@ -240,6 +240,12 @@ class MeshTest {
         assertTrue(File(phoneDir, "vpn.conf").readText() == "inviter gate\naddress 10.243.42.42/16\nroute 10.243.0.0/16\n")
         assertTrue(File(gateDir, "hosts/phone").isFile)
         bringUpAndCheck()
+
+        // Leaving with the VPN on. A start right behind it finds no network.
+        joiner.leave()
+        start()
+        poll(20_000, "nothing left of the network") { joiner.state.value.step == JoinStep.IDLE && nothingLeft() }
+        assertTrue("${joiner.state.value}", !joiner.state.value.joined && !phoneDir.exists())
     }
 
     private fun bringUpAndCheck() {

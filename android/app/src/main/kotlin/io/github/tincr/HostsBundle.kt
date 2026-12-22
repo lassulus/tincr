@@ -16,6 +16,9 @@ object HostsBundle {
     // What tinc allows as a node name. Rules out paths, too.
     private val NAME = Regex("[A-Za-z0-9_]+")
 
+    // Held by whoever writes to the network or replaces it.
+    val lock = Any()
+
     // `apply` hands the new files to tincd. If it fails, the next pull does
     // all of this again.
     @Synchronized
@@ -32,9 +35,13 @@ object HostsBundle {
                 HttpURLConnection.HTTP_OK -> {}
                 else -> throw IOException("HTTP $code")
             }
-            sync(dir, conn.inputStream.use(::read))
-            apply()
-            conn.getHeaderField("ETag")?.let(etag::writeText) ?: etag.delete()
+            val bundle = conn.inputStream.use(::read)
+            synchronized(lock) {
+                if (NetworkConfig.load(dir).bundleUrl != url) throw IOException("this is another network now")
+                sync(dir, bundle)
+                apply()
+                conn.getHeaderField("ETag")?.let(etag::writeText) ?: etag.delete()
+            }
         } finally {
             conn.disconnect()
         }

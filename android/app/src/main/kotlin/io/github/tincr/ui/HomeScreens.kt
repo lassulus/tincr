@@ -189,7 +189,7 @@ private fun DevicesCard(state: HomeState, onDevices: () -> Unit) {
             else "${state.devices.size} devices",
             fontSize = 15.sp, modifier = Modifier.weight(1f),
         )
-        Text("›", color = palette.muted, fontSize = 18.sp)
+        Chevron()
     }
 }
 

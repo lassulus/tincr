@@ -37,9 +37,9 @@ data class Notice(val title: String, val body: String, val vpnSettings: Boolean 
     }
 }
 
-enum class JoinStep { IDLE, JOINING }
+enum class JoinStep { IDLE, JOINING, LEAVING }
 
-// `open`: someone wants to join. When `joined`, all they get is an explanation.
+// `open`: the join screen is there, also to change from one network to another.
 data class JoinState(
     val joined: Boolean = false,
     val open: Boolean = false,
@@ -61,6 +61,7 @@ class JoinError(val text: String, val details: String) : Exception(text) {
             "Ask for a new one and show them this message."
         const val UNUSABLE = "This invitation can’t work on this device. " +
             "Ask for a new one and show them this message."
+        const val NOT_LEFT = "Leaving didn’t work. Try again, or restart the phone first."
         const val FAILED = "Joining didn’t work. Try again. If it fails again, ask for a new invitation."
     }
 }
@@ -75,8 +76,15 @@ data class HomeState(
     val network: String,
     val link: Link,
     val devices: List<Device>,
-    val inviter: String,
     val notice: Notice? = null,
 ) {
     val onlineCount get() = devices.count { it.online }
 }
+
+data class SettingsState(
+    val network: String,
+    val device: String,
+    val addresses: List<String>,
+    val inviter: String,
+    val version: String,
+)

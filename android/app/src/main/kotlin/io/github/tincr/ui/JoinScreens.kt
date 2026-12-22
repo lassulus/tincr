@@ -45,6 +45,7 @@ import com.google.zxing.BarcodeFormat
 import com.journeyapps.barcodescanner.BarcodeView
 import com.journeyapps.barcodescanner.CameraPreview
 import com.journeyapps.barcodescanner.DefaultDecoderFactory
+import io.github.tincr.Join
 import io.github.tincr.R
 
 @Composable
@@ -68,19 +69,37 @@ fun OnboardingScreen(onScan: () -> Unit, onLink: () -> Unit) {
     }
 }
 
-// `onBack` cancels a running join.
+// `current`: the network to leave for the new one. `onBack` cancels a
+// running join.
 @Composable
 fun JoinScreen(
     state: JoinState,
+    current: String?,
     onLink: (String) -> Unit,
+    onScan: () -> Unit,
     onJoin: () -> Unit,
     onBack: () -> Unit,
 ) {
+    // From a tapped link, a scan or a paste: nothing left to explain.
+    val complete = Join.parseLink(state.link) != null
     ScrollPage(Modifier.fullScreen()) {
-        BackTitle("Join a network", onBack)
+        BackTitle(
+            when {
+                complete -> "Join this network?"
+                current == null -> "Join a network"
+                else -> "Join another network"
+            },
+            onBack,
+        )
         Spacer(Modifier.height(20.dp))
-        Muted("Paste the invitation link. It looks like tinc://join/… and works once.")
-        Spacer(Modifier.height(20.dp))
+        if (current != null) {
+            Muted("This device is in $current and can only be in one network. It leaves $current once it has joined the new one.")
+            Spacer(Modifier.height(16.dp))
+        }
+        if (!complete) {
+            Muted("Paste the invitation link. It looks like tinc://join/… and works once.")
+            Spacer(Modifier.height(20.dp))
+        }
         OutlinedTextField(
             state.link, onLink, Modifier.fillMaxWidth(), enabled = state.step == JoinStep.IDLE, singleLine = true,
             label = { Text("Invitation link") }, isError = state.error != null,
@@ -88,7 +107,12 @@ fun JoinScreen(
         )
         Spacer(Modifier.height(20.dp))
         if (state.step == JoinStep.IDLE) {
-            BigButton("Join network", Icons.Filled.Link, primary = true, onJoin)
+            BigButton(
+                if (current == null) "Join network" else "Join and leave $current",
+                Icons.Filled.Link, primary = true, onJoin,
+            )
+            Spacer(Modifier.height(14.dp))
+            BigButton("Scan a code instead", Icons.Filled.QrCodeScanner, primary = false, onScan)
         } else {
             CircularProgressIndicator()
             Spacer(Modifier.height(12.dp))
@@ -100,7 +124,7 @@ fun JoinScreen(
 }
 
 @Composable
-private fun ErrorText(error: JoinError) {
+fun ErrorText(error: JoinError) {
     var details by rememberSaveable(error) { mutableStateOf(false) }
     Column {
         Text(error.text, color = palette.red, fontSize = 16.sp, lineHeight = 22.sp)
@@ -175,15 +199,5 @@ fun CameraDeniedDialog(onSettings: () -> Unit, onLink: () -> Unit, onDismiss: ()
         },
         confirmButton = { TextButton(onSettings) { Text("Open settings") } },
         dismissButton = { TextButton(onLink) { Text("Paste a link") } },
-    )
-}
-
-@Composable
-fun AlreadyJoinedDialog(network: String, onDismiss: () -> Unit) {
-    AlertDialog(
-        onDismiss,
-        title = { Text("You are already in $network") },
-        text = { Text("This device can only be in one network at a time, so tincr did not use the invitation.") },
-        confirmButton = { TextButton(onDismiss) { Text("OK") } },
     )
 }

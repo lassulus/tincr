@@ -82,12 +82,30 @@ class HostsBundleTest {
                 repeat(3) { server.accept().use { answer(it, asked) } }
             }
             val url = "http://127.0.0.1:${server.localPort}/"
+            File(dir, "vpn.conf").writeText("bundle $url\n")
             assertThrows(IOException::class.java) { HostsBundle.pull(dir, url) { throw IOException() } }
             var applied = 0
             repeat(2) { HostsBundle.pull(dir, url) { applied++ } }
             assertEquals(1, applied)
         }
         assertEquals(listOf(null, null, "v1"), asked)
+    }
+
+    @Test
+    fun aBundleOfThePreviousNetworkIsDropped() {
+        ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { server ->
+            val url = "http://127.0.0.1:${server.localPort}/"
+            val conf = File(dir, "vpn.conf").apply { writeText("bundle $url\n") }
+            thread(isDaemon = true) {
+                server.accept().use {
+                    conf.writeText("bundle https://example.org/\n")
+                    answer(it, CopyOnWriteArrayList())
+                }
+            }
+            val before = hosts()
+            assertThrows(IOException::class.java) { HostsBundle.pull(dir, url) {} }
+            assertEquals(before, hosts())
+        }
     }
 
     // Sends the bundle unless the request has its ETag.

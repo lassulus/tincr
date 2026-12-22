@@ -5,6 +5,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.LinkProperties
@@ -26,8 +27,10 @@ import io.github.tincr.WakeLocks.Purpose
 import java.io.File
 import java.io.IOException
 import kotlin.concurrent.thread
+import kotlinx.coroutines.android.asCoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.runBlocking
 
 data class VpnStatus(
     val phase: VpnCore.Phase = VpnCore.Phase.OFF,
@@ -61,13 +64,27 @@ class TincrVpnService : VpnService() {
 
         private val published = MutableStateFlow(VpnStatus())
         val status: StateFlow<VpnStatus> = published
+
+        // The service that runs, only the worker reads and writes it.
+        private var current: TincrVpnService? = null
+
+        // Turns the VPN off and runs `change`. Every start goes through the
+        // worker too, so none can come in between.
+        fun whileStopped(context: Context, change: () -> Unit) = runBlocking(handler.asCoroutineDispatcher()) {
+            current?.dispatch(Event.Stop)
+            Tincd.reap(context.networkDir)
+            // Android may still bring back a killed service.
+            context.getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(ENABLED, false).commit()
+            change()
+            published.value = VpnStatus()
+        }
     }
 
     private val dir by lazy { networkDir }
     private val prefs by lazy { getSharedPreferences(PREFS, MODE_PRIVATE) }
-    private lateinit var core: VpnCore
 
     // From here to the alarm, only the worker thread reads and writes.
+    private lateinit var core: VpnCore
     private var tun: ParcelFileDescriptor? = null
     private var daemon: Tincd? = null
     private var fdServer: TunFdServer? = null
@@ -97,7 +114,10 @@ class TincrVpnService : VpnService() {
 
     override fun onCreate() {
         super.onCreate()
-        core = VpnCore(prefs.getBoolean(ENABLED, false))
+        handler.post {
+            core = VpnCore(prefs.getBoolean(ENABLED, false))
+            current = this
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -125,6 +145,7 @@ class TincrVpnService : VpnService() {
 
     override fun onDestroy() {
         post(Event.Destroyed)
+        handler.post { if (current === this) current = null }
         super.onDestroy()
     }
 
