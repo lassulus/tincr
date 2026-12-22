@@ -77,6 +77,10 @@ fn read_blob<const N: usize>(path: &Path, ty: &str) -> Result<[u8; N], LoadError
         path: path.to_owned(),
         err,
     })?;
+    read_blob_from(f, path, ty)
+}
+
+fn read_blob_from<const N: usize>(f: File, path: &Path, ty: &str) -> Result<[u8; N], LoadError> {
     let blob = read_pem(f, ty, N).map_err(|err| LoadError::Pem {
         path: path.to_owned(),
         err,
@@ -94,6 +98,14 @@ fn read_blob<const N: usize>(path: &Path, ty: &str) -> Result<[u8; N], LoadError
 /// `LoadError::Io` for `fopen` failure.
 pub fn read_private(path: &Path) -> Result<SigningKey, LoadError> {
     read_blob::<PRIVATE_BLOB_LEN>(path, TY_PRIVATE).map(|b| SigningKey::from_blob(&b))
+}
+
+/// [`read_private`] for a file that is already open. `path` is for errors.
+///
+/// # Errors
+/// `LoadError::Pem` as there.
+pub(crate) fn read_private_from(f: File, path: &Path) -> Result<SigningKey, LoadError> {
+    read_blob_from::<PRIVATE_BLOB_LEN>(f, path, TY_PRIVATE).map(|b| SigningKey::from_blob(&b))
 }
 
 /// `ecdsa_read_pem_public_key`. Just the 32 bytes.

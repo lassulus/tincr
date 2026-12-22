@@ -204,9 +204,17 @@ generator on the admin machine, and point
 .Va Ed25519PrivateKeyFile
 at the result.
 .Pp
+If a join is interrupted, run the same command again.
+Until the inviter has confirmed the new node, only its key is on disk, as
+.Pa ed25519_key.priv.pending
+or
+.Ar FILE Ns .pending .
+This works until the invitation expires, but not with a C tinc inviter
+or a key written to stdout.
+.Pp
 The exit status is 2 if the inviter could not be reached, so that the
-invitation is still good, 3 if the inviter hung up, most likely because the
-invitation is used up or has expired, and 1 for other errors.
+invitation is still good, 3 if the inviter refused it, most likely because
+it is used up or has expired, and 1 for other errors.
 .El
 .Ss Daemon control
 .Bl -tag -width Ds

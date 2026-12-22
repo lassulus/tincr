@@ -1,5 +1,6 @@
 //! `invite` end to end; `join` only up to the points that fail before
-//! a TCP connection (the SPTPS exchange is unit-tested in-process).
+//! a TCP connection (whole joins run against tincd in
+//! its `two_daemons` tests).
 
 use super::Conf;
 use std::fs;

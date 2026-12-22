@@ -7,15 +7,10 @@ use crate::keypair;
 use crate::testutil::ConfDir;
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
-use std::time::SystemTime;
-
-use crate::cmd::fsck;
-use std::mem;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::str;
-use tinc_crypto::invite::{COOKIE_LEN, SLUG_LEN, SLUG_PART_LEN};
-use tinc_crypto::sign::SigningKey;
-use tinc_sptps::{Framing, Output, Role, Sptps};
+use std::time::SystemTime;
+use tinc_crypto::invite::SLUG_LEN;
 
 // parse_url
 
@@ -117,66 +112,26 @@ fn greeting_line2() {
     assert!(parse_greeting_line2("4").is_err()); // no space
 }
 
-// finalize_join — the testable seam
+// What an invitation turns into
 
-/// Minimal valid blob: chunk 1 with Name only, no chunk 2.
-/// Shouldn't happen in practice (invite always emits chunk 2)
-/// but `finalize_join` must handle it — proves the chunk-2 loop
-/// is a `while`, not a `do while`.
+fn finalize_join(blob: &[u8], paths: &Paths, force: bool) -> Result<(), CmdError> {
+    Invited::parse(blob, force)?.write(paths, &keypair::generate())
+}
+
+/// Name only, no chunk 2.
 #[test]
 fn finalize_minimal_blob() {
     let cd = ConfDir::bare();
-    let p = cd.paths().clone();
-
-    let blob = b"Name = bob\n";
-    let r = finalize_join(blob, &p, false).unwrap();
-
-    assert_eq!(r.name, "bob");
-    assert_eq!(r.pubkey_b64.len(), 43); // 32 bytes → 43 b64
-    assert_eq!(r.hosts_written, Vec::<String>::new());
-
-    // tinc.conf has just Name.
+    let p = cd.paths();
+    let key = keypair::generate();
+    let invited = Invited::parse(b"Name = bob\n", false).unwrap();
+    assert!(!p.tinc_conf().exists());
+    invited.write(p, &key).unwrap();
     assert_eq!(fs::read_to_string(p.tinc_conf()).unwrap(), "Name = bob\n");
-    // hosts/bob has just the pubkey.
-    let host = fs::read_to_string(p.host_file("bob")).unwrap();
-    assert_eq!(host, format!("Ed25519PublicKey = {}\n", r.pubkey_b64));
-    // Private key written, mode 0600, loadable.
-    let mode = fs::metadata(p.ed25519_private())
-        .unwrap()
-        .permissions()
-        .mode();
-    assert_eq!(mode & 0o777, 0o600);
-    let sk = keypair::read_private(&p.ed25519_private()).unwrap();
-    // Pubkey from disk matches what's going back over SPTPS.
-    assert_eq!(b64::encode(sk.public_key()), r.pubkey_b64);
-}
-
-/// Identity-only: the key goes where asked, nothing lands in confbase.
-#[test]
-fn finalize_identity_writes_only_the_key() {
-    let cd = ConfDir::bare();
-    let key = cd.path().join("key.priv");
-    let blob = b"Name = bob\nMode = switch\n#-#\nName = alice\nAddress = x\n";
-    let r = finalize_identity(blob, Some(&key)).unwrap();
-    assert_eq!(r.name, "bob");
-    let sk = keypair::read_private(&key).unwrap();
-    assert_eq!(b64::encode(sk.public_key()), r.pubkey_b64);
     assert_eq!(
-        fs::metadata(&key).unwrap().permissions().mode() & 0o777,
-        0o600
+        fs::read_to_string(p.host_file("bob")).unwrap(),
+        format!("Ed25519PublicKey = {}\n", b64::encode(key.public_key()))
     );
-    assert!(!cd.paths().tinc_conf().exists());
-    assert_eq!(fs::read_dir(cd.paths().hosts_dir()).unwrap().count(), 0);
-    // A second run must not clobber an existing key.
-    assert!(finalize_identity(blob, Some(&key)).is_err());
-}
-
-#[test]
-fn finalize_identity_rejects_bad_blob() {
-    let cd = ConfDir::bare();
-    let key = cd.path().join("k");
-    assert!(finalize_identity(b"Mode = switch\n", Some(&key)).is_err());
-    assert!(!key.exists());
 }
 
 /// `VAR_SAFE` filter. `Mode` is SERVER|SAFE → tinc.conf.
@@ -194,7 +149,7 @@ Subnet = 10.0.0.2/32
 Device = /dev/net/tun
 ConnectTo = alice
 ";
-    let r = finalize_join(blob, &p, false).unwrap();
+    finalize_join(blob, &p, false).unwrap();
 
     let conf = fs::read_to_string(p.tinc_conf()).unwrap();
     // Mode (SERVER|SAFE) → tinc.conf. ConnectTo too.
@@ -207,7 +162,7 @@ ConnectTo = alice
     // Subnet (HOST|SAFE) → hosts/bob.
     assert!(host.contains("Subnet = 10.0.0.2/32\n"));
     // Ed25519PublicKey appended after.
-    assert!(host.contains(&format!("Ed25519PublicKey = {}\n", r.pubkey_b64)));
+    assert!(host.contains("Ed25519PublicKey = "));
 }
 
 /// `--force` accepts unsafe vars (with a warning, which we don't
@@ -286,9 +241,7 @@ fn finalize_secondary_chunks() {
              Name = carol\n\
              Address = carol.example\n"
     );
-    let r = finalize_join(blob.as_bytes(), &p, false).unwrap();
-
-    assert_eq!(r.hosts_written, vec!["alice", "carol"]);
+    finalize_join(blob.as_bytes(), &p, false).unwrap();
 
     // alice's host file: verbatim from chunk 2.
     let alice = fs::read_to_string(p.host_file("alice")).unwrap();
@@ -374,9 +327,6 @@ Ed25519PublicKey = EVIL
         panic!()
     };
     assert!(msg.contains("overwrite our own"));
-    // Rollback: files created before the error are removed.
-    assert!(!p.tinc_conf().exists());
-    assert!(!p.host_file("bob").exists());
     assert!(!p.host_file("alice").exists());
 }
 
@@ -406,391 +356,45 @@ fn finalize_bad_name() {
     assert!(msg.contains("Invalid Name"));
 }
 
-/// tinc.conf already exists → bail before writing anything.
+/// Only a private file of ours is an earlier try. The rest could be somebody
+/// else's key.
 #[test]
-fn finalize_existing_tinc_conf() {
+fn planted_key_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("bob.priv");
+    let mode = Mode::IdentityOnly(Some(file.clone()));
+    let pending = mode.pending_key().unwrap();
+    let ours = mode.node_key().unwrap();
+    let again = mode.node_key().unwrap();
+    assert_eq!(ours.public_key(), again.public_key());
+
+    fs::set_permissions(&pending, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(mode.node_key().is_err());
+    fs::set_permissions(&pending, fs::Permissions::from_mode(0o600)).unwrap();
+    let elsewhere = dir.path().join("elsewhere");
+    fs::rename(&pending, &elsewhere).unwrap();
+    symlink(&elsewhere, &pending).unwrap();
+    assert!(mode.node_key().is_err());
+
+    // Put there while we join: replaced, not filled.
+    fs::write(&file, "").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o666)).unwrap();
+    save_key(&file, &ours).unwrap();
+    let saved = fs::metadata(&file).unwrap();
+    assert_eq!(saved.permissions().mode() & 0o777, 0o600);
+}
+
+/// A key without a config is not from an unfinished join. Registering it
+/// could bring back one that is being replaced.
+#[test]
+fn leftover_key_is_not_reused() {
     let cd = ConfDir::bare();
-    let p = cd.paths().clone();
-    fs::write(p.tinc_conf(), "Name = existing\n").unwrap();
-
-    let err = finalize_join(b"Name = bob\n", &p, false).unwrap_err();
-    let CmdError::BadInput(msg) = err else {
-        panic!()
+    let mode = Mode::Full {
+        paths: cd.paths(),
+        force: false,
     };
-    assert!(msg.contains("already exists"));
-    // Nothing else touched.
-    assert!(!p.host_file("bob").exists());
-}
-
-// server_receive_cookie — the daemon stub
-
-/// Full server-side flow on a real invitation file from `invite()`.
-#[test]
-fn server_stub_recovers_file() {
-    let cd = ConfDir::init("alice").append_host("alice", "Address = x\n");
-    let p = cd.paths();
-
-    let r = invite::invite(p, None, "bob", false, &[], SystemTime::now()).unwrap();
-    let parsed = parse_url(&r.url).unwrap();
-    let inv_key = keypair::read_private(&p.invitation_key()).unwrap();
-
-    let (contents, name, used_path) =
-        server_receive_cookie(p, &inv_key, &parsed.cookie, "alice", SystemTime::now()).unwrap();
-
-    assert_eq!(name, "bob");
-    // First line is `Name = bob`.
-    let s = str::from_utf8(&contents).unwrap();
-    assert!(s.starts_with("Name = bob\n"));
-    // The .used file exists, original is gone.
-    assert!(used_path.exists());
-    // `.used` is literal; case-sensitive is the port-faithful
-    // comparison.
-    #[expect(clippy::case_sensitive_file_extension_comparisons)] // ".used": literal we wrote
-    let has_used = used_path.to_str().unwrap().ends_with(".used");
-    assert!(has_used);
-}
-
-/// Single-use: second call with same cookie → ENOENT → "non-existing".
-#[test]
-fn server_stub_single_use() {
-    let cd = ConfDir::init("alice").append_host("alice", "Address = x\n");
-    let p = cd.paths();
-
-    let r = invite::invite(p, None, "bob", false, &[], SystemTime::now()).unwrap();
-    let parsed = parse_url(&r.url).unwrap();
-    let inv_key = keypair::read_private(&p.invitation_key()).unwrap();
-
-    // First use: ok.
-    server_receive_cookie(p, &inv_key, &parsed.cookie, "alice", SystemTime::now()).unwrap();
-    // Second use: file is gone (renamed to .used).
-    let err =
-        server_receive_cookie(p, &inv_key, &parsed.cookie, "alice", SystemTime::now()).unwrap_err();
-    let CmdError::BadInput(msg) = err else {
-        panic!()
-    };
-    assert!(msg.contains("non-existing"));
-}
-
-/// The contract test: `invite()` writes a file, the server stub reads it, two
-/// `Sptps` structs ping-pong in-process, `finalize_join` writes a confbase, and
-/// it loads. Proves the invitation format, the 0/1/2 record protocol,
-/// cookie→filename recovery and the returned pubkey agree end to end; the
-/// TCP/meta-greeting layer is left to the CLI integration test.
-#[test]
-#[expect(
-        // The test is long because it transcribes the full SPTPS
-        // protocol — 4-phase handshake, cookie, file chunks, pubkey
-        // echo, ack — with assertions at each step. Splitting would
-        // mean threading 8 pieces of state through helpers; the
-        // monolith is the readable form. Same justification as
-        // `cmd_join` itself (also one function).
-        clippy::too_many_lines,
-        // ServerPhase enum defined inside the test body, after the
-        // setup vars. Moving it before the `let dir = ...` would
-        // separate it from its sole use site by 60 lines.
-        clippy::items_after_statements,
-    )]
-fn invite_join_roundtrip_in_process() {
-    // Inviter side: alice invites bob. Mode (SERVER|SAFE) exercises
-    // the variable filter.
-    let inviter_cd = ConfDir::init("alice")
-        .append_host("alice", "Address = vpn.example\n")
-        .append_conf("Mode = switch\n");
-    let inviter = inviter_cd.paths();
-
-    let inv_result =
-        invite::invite(inviter, Some("acme"), "bob", false, &[], SystemTime::now()).unwrap();
-    let parsed = parse_url(&inv_result.url).unwrap();
-
-    // Load invitation key. Both the server stub and the joiner's
-    // SPTPS need it (server uses it as identity; joiner uses
-    // its pubkey to verify key_hash and as `hiskey`).
-    let inv_key = keypair::read_private(&inviter.invitation_key()).unwrap();
-    let inv_pub = *inv_key.public_key();
-
-    // Joiner setup
-    let joiner_cd = ConfDir::bare();
-    let joiner_paths = joiner_cd.paths();
-    let throwaway = keypair::generate();
-    let throwaway_pub = *throwaway.public_key();
-
-    // Start both SPTPS sessions
-    // Joiner = initiator. Server = responder. Stream framing.
-    // Same label, same as the C wire bytes.
-    let (mut joiner, j_init) = Sptps::start(
-        Role::Initiator,
-        Framing::Stream,
-        throwaway,
-        inv_pub,
-        INVITE_LABEL,
-        0,
-        &mut os_rng(),
-    );
-    let (mut server, s_init) = Sptps::start(
-        Role::Responder,
-        Framing::Stream,
-        // The server's full SigningKey is the invitation key.
-        // We just loaded it; clone via blob roundtrip (no Clone
-        // on SigningKey, by design — keys shouldn't be copied
-        // casually).
-        SigningKey::from_blob(&inv_key.to_blob()),
-        throwaway_pub,
-        INVITE_LABEL,
-        0,
-        &mut os_rng(),
-    );
-
-    // The pump: two byte queues, `Output::Wire` from one side feeds `receive()` on
-    // the other until steady state. Tracked across iterations: `data` (type-0
-    // accumulator), `server_phase`, `join_result` (set on type-1), `success`
-    // (type-2 seen).
-    let mut to_server: Vec<u8> = Vec::new();
-    let mut to_joiner: Vec<u8> = Vec::new();
-
-    let mut data: Vec<u8> = Vec::new();
-    let mut join_result: Option<JoinResult> = None;
-    let mut success = false;
-
-    // Server protocol state. The C uses `c->status.invitation_used`
-    // to gate "have we sent the file yet". We're more explicit.
-    #[derive(PartialEq, Debug)]
-    enum ServerPhase {
-        WaitCookie, // expect type-0 with cookie
-        WaitPubkey, // file sent, expect type-1 with joiner's pubkey
-        Done,       // type-2 sent
-    }
-    let mut server_phase = ServerPhase::WaitCookie;
-    let mut joiner_pubkey: Option<String> = None;
-
-    // Seed the queues with the initial KEX bytes from start().
-    for o in j_init {
-        if let Output::Wire { bytes, .. } = o {
-            to_server.extend_from_slice(&bytes);
-        }
-    }
-    for o in s_init {
-        if let Output::Wire { bytes, .. } = o {
-            to_joiner.extend_from_slice(&bytes);
-        }
-    }
-
-    // Pending sends — records to push after draining a receive's
-    // outputs. We can't `send_record` *inside* the drain loop
-    // because the drain loop is iterating Outputs from the same
-    // Sptps. Same constraint as `pubkey_to_send` in `join()`.
-    let mut joiner_pending: Vec<(u8, Vec<u8>)> = Vec::new();
-    let mut server_pending: Vec<(u8, Vec<u8>)> = Vec::new();
-
-    // Loop bound. The handshake is 4 round trips, the file is
-    // a few records, the pubkey echo is 1. If we loop 100 times
-    // something's wedged.
-    for _iter in 0..100 {
-        if to_server.is_empty()
-            && to_joiner.is_empty()
-            && joiner_pending.is_empty()
-            && server_pending.is_empty()
-        {
-            break;
-        }
-
-        // Server processes its inbox
-        if !to_server.is_empty() {
-            let inp = mem::take(&mut to_server);
-            let mut off = 0;
-            while off < inp.len() {
-                let (n, outs): (usize, Vec<Output>) =
-                    server.receive(&inp[off..], &mut os_rng()).unwrap();
-                if n == 0 {
-                    to_server.extend_from_slice(&inp[off..]);
-                    break;
-                }
-                off += n;
-                for o in outs {
-                    match o {
-                        Output::Wire { bytes, .. } => {
-                            to_joiner.extend_from_slice(&bytes);
-                        }
-                        Output::HandshakeDone => {
-                            // Server doesn't act on handshake-done;
-                            // the joiner sends the cookie unprompted.
-                            // The daemon swallows handshake records
-                            // (type 128 → return true).
-                        }
-                        Output::Record {
-                            record_type: 0,
-                            bytes,
-                        } if server_phase == ServerPhase::WaitCookie => {
-                            // `type != 0 || len != 18` → fail.
-                            assert_eq!(bytes.len(), COOKIE_LEN);
-                            let mut cookie = [0u8; COOKIE_LEN];
-                            cookie.copy_from_slice(&bytes);
-
-                            // Recover the file. (KAT-tested
-                            // composition.)
-                            let (contents, name, used) = server_receive_cookie(
-                                inviter,
-                                &inv_key,
-                                &cookie,
-                                "alice",
-                                SystemTime::now(),
-                            )
-                            .unwrap();
-                            assert_eq!(name, "bob");
-
-                            // Send file in 1024-byte chunks as
-                            // type-0.
-                            // We chunk at 512 to exercise the
-                            // joiner's accumulator (proves it
-                            // handles multi-record data).
-                            for chunk in contents.chunks(512) {
-                                server_pending.push((0, chunk.to_vec()));
-                            }
-                            // type-1, zero-len: the "finalize"
-                            // trigger.
-                            server_pending.push((1, Vec::new()));
-                            // `unlink(usedname)`.
-                            fs::remove_file(used).unwrap();
-                            server_phase = ServerPhase::WaitPubkey;
-                        }
-                        Output::Record {
-                            record_type: 1,
-                            bytes,
-                        } if server_phase == ServerPhase::WaitPubkey => {
-                            // `return finalize_invitation(...)`.
-                            // Body: `fprintf(f, "Ed25519PublicKey
-                            // = %s\n", data)` then `sptps_send
-                            // _record(&c->sptps, 2, data, 0)`.
-                            let pk = String::from_utf8(bytes).unwrap();
-                            assert_eq!(pk.len(), 43);
-                            joiner_pubkey = Some(pk);
-                            // type-2, zero-len. The ack.
-                            server_pending.push((2, Vec::new()));
-                            server_phase = ServerPhase::Done;
-                        }
-                        Output::Record { record_type, .. } => {
-                            panic!(
-                                "unexpected server-side record type {record_type} \
-                                     in phase {server_phase:?}"
-                            );
-                        }
-                    }
-                }
-            }
-        }
-
-        // Flush server's pending sends.
-        for (ty, body) in server_pending.drain(..) {
-            for o in server.send_record(ty, &body).unwrap() {
-                if let Output::Wire { bytes, .. } = o {
-                    to_joiner.extend_from_slice(&bytes);
-                }
-            }
-        }
-
-        // Joiner processes its inbox
-        // This is `cmd_join`'s SPTPS loop, transcribed for in-
-        // process testing. Same structure: type-0 accumulate,
-        // type-1 finalize, type-2 success.
-        if !to_joiner.is_empty() {
-            let inp = mem::take(&mut to_joiner);
-            let mut off = 0;
-            while off < inp.len() {
-                let (n, outs): (usize, Vec<Output>) =
-                    joiner.receive(&inp[off..], &mut os_rng()).unwrap();
-                if n == 0 {
-                    to_joiner.extend_from_slice(&inp[off..]);
-                    break;
-                }
-                off += n;
-                for o in outs {
-                    match o {
-                        Output::Wire { bytes, .. } => {
-                            to_server.extend_from_slice(&bytes);
-                        }
-                        Output::HandshakeDone => {
-                            // Send cookie.
-                            joiner_pending.push((0, parsed.cookie.to_vec()));
-                        }
-                        Output::Record {
-                            record_type: 0,
-                            bytes,
-                        } => {
-                            data.extend_from_slice(&bytes);
-                        }
-                        Output::Record { record_type: 1, .. } => {
-                            // The seam.
-                            let r = finalize_join(&data, joiner_paths, false).unwrap();
-                            joiner_pending.push((1, r.pubkey_b64.clone().into_bytes()));
-                            join_result = Some(r);
-                        }
-                        Output::Record { record_type: 2, .. } => {
-                            success = true;
-                        }
-                        Output::Record { record_type, .. } => {
-                            panic!("unexpected joiner record type {record_type}");
-                        }
-                    }
-                }
-            }
-        }
-
-        for (ty, body) in joiner_pending.drain(..) {
-            for o in joiner.send_record(ty, &body).unwrap() {
-                if let Output::Wire { bytes, .. } = o {
-                    to_server.extend_from_slice(&bytes);
-                }
-            }
-        }
-    }
-
-    // Asserts
-    assert!(success, "type-2 never arrived; pump stalled");
-    assert_eq!(server_phase, ServerPhase::Done);
-    let r = join_result.unwrap();
-
-    // 1. Joiner's confbase is populated. tinc.conf has Name +
-    //    Mode (the SAFE var that threaded through).
-    let conf = fs::read_to_string(joiner_paths.tinc_conf()).unwrap();
-    assert!(conf.starts_with("Name = bob\n"));
-    assert!(conf.contains("Mode = switch\n"));
-    assert!(conf.contains("ConnectTo = alice\n"));
-
-    // 2. Joiner's hosts/alice has alice's pubkey (from chunk 2).
-    //    This is the "secondary chunk written verbatim" half.
-    let alice_host = fs::read_to_string(joiner_paths.host_file("alice")).unwrap();
-    assert!(alice_host.contains("Ed25519PublicKey = "));
-    assert!(alice_host.contains("Address = vpn.example"));
-
-    // 3. Joiner's private key loads. Same key as the pubkey
-    //    that went back over SPTPS.
-    let sk = keypair::read_private(&joiner_paths.ed25519_private()).unwrap();
-    assert_eq!(b64::encode(sk.public_key()), r.pubkey_b64);
-    assert_eq!(joiner_pubkey.unwrap(), r.pubkey_b64);
-
-    // 4. Joiner's hosts/bob has bob's pubkey — the same one.
-    let bob_host = fs::read_to_string(joiner_paths.host_file("bob")).unwrap();
-    assert!(bob_host.contains(&format!("Ed25519PublicKey = {}\n", r.pubkey_b64)));
-
-    // 5. Inviter's invitation file is GONE (renamed + unlinked).
-    //    Single-use enforced.
-    let inv_dir = inviter.invitations_dir();
-    let leftover: Vec<_> = fs::read_dir(&inv_dir)
-        .unwrap()
-        .map(|e| e.unwrap().file_name())
-        .filter(|n| n.len() == SLUG_PART_LEN)
-        .collect();
-    assert!(
-        leftover.is_empty(),
-        "invitation file should be consumed: {leftover:?}"
-    );
-
-    // 6. fsck passes on the joiner's confbase. The contract:
-    //    join produces a confbase that fsck approves of. If join
-    //    ever writes something fsck flags, this fires.
-    let report = fsck::run(joiner_paths, false).unwrap();
-    assert!(
-        report.ok,
-        "join should produce fsck-clean confbase: {:?}",
-        report.findings
-    );
+    fs::write(cd.paths().ed25519_private(), "").unwrap();
+    assert!(mode.preflight().is_err());
+    mode.node_key().unwrap();
+    mode.preflight().unwrap();
 }

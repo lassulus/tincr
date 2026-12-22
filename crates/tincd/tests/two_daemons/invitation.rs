@@ -1,20 +1,23 @@
 //! Who gets an invitation, step by step: a real `tincd` and this process
 //! as the joiner. Whole joins with `tinc join` are in `reload.rs`.
 
+use std::env;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::Duration;
 
 use tinc_crypto::b64;
 use tinc_crypto::invite::parse_slug;
 use tinc_crypto::sign::SigningKey;
 use tinc_sptps::{Framing, Output, Role, Sptps};
+use tinc_tools::cmd::join::join;
 
 use super::common::{Node, poll_until, read_line_unbuffered};
-use super::reload::invite_bob;
+use super::reload::{cli_paths, full, invite_bob};
 
 struct Joiner {
     stream: TcpStream,
@@ -181,18 +184,37 @@ fn taken_name_is_refused_at_once() {
     assert!(Joiner::fetch(&alice, &url, &bob).is_none());
 }
 
-/// C tinc and older versions connect with a key they throw away. Nothing
-/// is kept for it.
+/// Joining works with C tinc on either end. C connects with a key it throws
+/// away, so nothing is kept for it.
 #[test]
-fn joiner_with_a_throwaway_key() {
-    let tmp = tmp!("invthrow");
+fn join_with_c_tinc() {
+    let Some(c_tincd) = env::var_os("TINC_C_TINCD").map(PathBuf::from) else {
+        eprintln!("SKIP: TINC_C_TINCD not set (nix develop sets it)");
+        return;
+    };
+    let tmp = tmp!("invc");
+    let c_tinc = c_tincd.with_file_name("tinc");
+
     let alice = start_alice(tmp.path());
     let (url, invitation) = invite_bob(&alice);
-    let throwaway = SigningKey::from_seed(&[3; 32]);
-    let bob = SigningKey::from_seed(&[1; 32]);
-    let joiner = Joiner::fetch(&alice, &url, &throwaway).unwrap();
-    assert!(joiner.register(&bob));
+    let bob = tmp.path().join("bob");
+    let out = Command::new(&c_tinc)
+        .args(["--batch", "-c"])
+        .args([&bob, Path::new("join"), Path::new(&url)])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(bob.join("tinc.conf").exists());
+    assert!(alice.confbase.join("hosts/bob").exists());
     let left = fs::read_dir(invitation.parent().unwrap()).unwrap().count();
     assert_eq!(left, 1, "more than the invitation key");
-    assert!(Joiner::fetch(&alice, &url, &throwaway).is_none());
+
+    let mut carol = Node::new(tmp.path(), "carol", 0xCC).c_tincd(c_tincd);
+    carol.write_config_multi(&[], &[]);
+    carol.start();
+    let (url, _) = invite_bob(&carol);
+    let paths = cli_paths(tmp.path().join("bob2"));
+    join(&url, &full(&paths)).unwrap();
+    assert!(paths.tinc_conf().exists());
+    assert!(carol.confbase.join("hosts/bob").exists());
 }

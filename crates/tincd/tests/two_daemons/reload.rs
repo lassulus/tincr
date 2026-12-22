@@ -7,12 +7,16 @@ use super::common::{
 };
 use std::fmt::Write;
 use std::fs;
+use std::io::{self, Read, Write as _};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::thread;
 use tinc_crypto::invite::{build_slug, cookie_filename};
 use tinc_crypto::sign::SigningKey;
+use tinc_tools::cmd::invite::invite;
 use tinc_tools::cmd::join::{Mode, join};
+use tinc_tools::cmd::{CmdError, fsck};
 use tinc_tools::names::{Paths, PathsInput};
 
 /// Rewrite `hosts/SELF` with `subnets` and SIGHUP. The sleep is for
@@ -86,62 +90,119 @@ pub(super) fn invite_bob(alice: &Node) -> (String, PathBuf) {
     (url, invitation_file)
 }
 
-fn full(paths: &Paths) -> Mode<'_> {
+pub(super) fn full(paths: &Paths) -> Mode<'_> {
     Mode::Full {
         paths,
         force: false,
     }
 }
 
-fn cli_paths(confbase: PathBuf) -> Paths {
+pub(super) fn cli_paths(confbase: PathBuf) -> Paths {
     Paths::for_cli(&PathsInput {
         confbase: Some(confbase),
         ..Default::default()
     })
 }
 
-/// Real `tinc join` (in-process tinc-tools) against a real daemon. Covers
-/// the invitation handshake, file transfer, key exchange and single use.
+/// Real `tinc invite`, `tinc join` and daemon. What the inviter sends takes
+/// several records.
 #[test]
 fn tinc_join_consumes_invitation() {
     let tmp = tmp!("join");
-    let mut alice = Node::new(tmp.path(), "alice", 0xAA);
+    let padding = format!("# {}\n", "x".repeat(3000));
+    let mut alice = Node::new(tmp.path(), "alice", 0xAA)
+        .with_conf("Broadcast = no\n")
+        .with_host_conf(&padding);
     alice.write_config_multi(&[], &[]);
     alice.start();
-    let (url, invitation_file) = invite_bob(&alice);
-    let paths_for = |dir: &str| cli_paths(tmp.path().join(dir));
+    let hosts_alice = alice.confbase.join("hosts/alice");
+    let address = format!("Address = 127.0.0.1 {}\n", alice.port);
+    fs::write(&hosts_alice, format!("{padding}{address}")).unwrap();
+    let alice_paths = cli_paths(alice.confbase.clone());
+    let now = SystemTime::now();
+    let url = invite(&alice_paths, Some("acme"), "bob", false, &[], now)
+        .unwrap()
+        .url;
+    assert_eq!(alice.ctl().reload(), 0);
 
-    if let Err(err) = join(&url, &full(&paths_for("bob"))) {
+    let bob = cli_paths(tmp.path().join("bob"));
+    if let Err(err) = join(&url, &full(&bob)) {
         panic!("join: {err:?}\nalice:\n{}", alice.stop());
     }
-    let bob_confbase = tmp.path().join("bob");
-    let bob_conf = fs::read_to_string(bob_confbase.join("tinc.conf")).unwrap();
-    assert!(
-        bob_conf.contains("Name = bob") && bob_conf.contains("ConnectTo = alice"),
-        "{bob_conf}"
+    assert_eq!(
+        fs::read_to_string(bob.tinc_conf()).unwrap(),
+        "Name = bob\nConnectTo = alice\nBroadcast = no\n"
     );
-    assert!(
-        std::fs::read_to_string(bob_confbase.join("hosts/alice"))
-            .unwrap()
-            .contains("Ed25519PublicKey")
+    assert_eq!(
+        fs::read_to_string(bob.host_file("alice")).unwrap(),
+        format!("{padding}{address}")
     );
-    assert!(bob_confbase.join("ed25519_key.priv").exists());
+    let report = fsck::run(&bob, false).unwrap();
+    assert!(report.ok, "{:?}", report.findings);
+    let key = fs::metadata(bob.ed25519_private()).unwrap();
+    assert_eq!(key.permissions().mode() & 0o777, 0o600);
+    // Alice has the key fsck just matched with bob's private one.
+    assert_eq!(
+        fs::read_to_string(alice.confbase.join("hosts/bob")).unwrap(),
+        fs::read_to_string(bob.host_file("bob")).unwrap()
+    );
 
-    let alice_hosts_bob = alice.confbase.join("hosts/bob");
-    assert!(wait_for_file(&alice_hosts_bob));
-    assert!(
-        std::fs::read_to_string(&alice_hosts_bob)
-            .unwrap()
-            .starts_with("Ed25519PublicKey = ")
-    );
-    assert!(!invitation_file.exists());
-
-    let err = join(&url, &full(&paths_for("bob2"))).unwrap_err();
+    let err = join(&url, &full(&cli_paths(tmp.path().join("bob2")))).unwrap_err();
     assert_eq!(err.exit_status(), 3, "{err:?}");
 }
 
+/// `tinc join` through a proxy that drops the connection instead of
+/// passing on the first bytes alice sends once `cut` holds.
+fn join_cut_off(alice: &Node, url: &str, paths: &Paths, cut: impl Fn() -> bool) -> CmdError {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let url = url.replace(&format!(":{}/", alice.port), &format!(":{port}/"));
+    let err = thread::scope(|scope| {
+        let joined = scope.spawn(|| join(&url, &full(paths)));
+        let (client, _) = listener.accept().unwrap();
+        let server = TcpStream::connect(alice.tcp_addr()).unwrap();
+        let (mut from, mut to) = (client.try_clone().unwrap(), server.try_clone().unwrap());
+        scope.spawn(move || io::copy(&mut from, &mut to));
+        let mut buf = [0u8; 4096];
+        loop {
+            let n = (&server).read(&mut buf).unwrap();
+            if n == 0 || cut() {
+                break;
+            }
+            (&client).write_all(&buf[..n]).unwrap();
+        }
+        let _ = client.shutdown(Shutdown::Both);
+        let _ = server.shutdown(Shutdown::Both);
+        joined.join().unwrap().expect_err("the cut came too late")
+    });
+    assert!(cut(), "alice closed before the cut");
+    err
+}
+
+/// Alice has registered bob, but he does not know. The same device can
+/// finish the join, another one with the same link cannot.
+#[test]
+fn join_cut_off_before_the_ack_arrives() {
+    let tmp = tmp!("cutack");
+    let mut alice = Node::new(tmp.path(), "alice", 0xAA);
+    alice.write_config_multi(&[], &[]);
+    alice.start();
+    let (url, _) = invite_bob(&alice);
+    let hosts_bob = alice.confbase.join("hosts/bob");
+    let bob = cli_paths(tmp.path().join("bob"));
+    let thief = cli_paths(tmp.path().join("thief"));
+
+    let err = join_cut_off(&alice, &url, &bob, || hosts_bob.exists());
+    assert_eq!(err.exit_status(), 1, "not a refusal: {err}");
+    assert!(!bob.tinc_conf().exists());
+    assert!(join(&url, &full(&thief)).is_err());
+    if let Err(err) = join(&url, &full(&bob)) {
+        panic!("second try: {err}\nalice:\n{}", alice.stop());
+    }
+}
+
 /// What a caller may conclude from a failed join: whether the invitation is
-/// still good, and that a config on disk is one the inviter may know.
+/// still good. Nothing but the key is on disk, and the next try uses it.
 #[test]
 fn failed_join_tells_what_became_of_the_invitation() {
     let tmp = tmp!("joinfail");
@@ -157,13 +218,16 @@ fn failed_join_tells_what_became_of_the_invitation() {
     assert_eq!(err.exit_status(), 3, "{err:?}");
     assert!(invitation_file.exists());
 
-    // Alice only finds out about the taken name once she has bob's key.
+    let pending_key = paths.ed25519_private().with_added_extension("pending");
+    let pending = fs::read(&pending_key).unwrap();
+
+    // The name is taken.
     fs::write(alice.confbase.join("hosts/bob"), "").unwrap();
     let err = join(&url, &full(&paths)).unwrap_err();
     assert_eq!(err.exit_status(), 3, "{err:?}");
     assert!(!invitation_file.exists());
-    assert!(!paths.tinc_conf().exists());
-    assert!(!paths.ed25519_private().exists());
+    assert_eq!(fs::read(&pending_key).unwrap(), pending);
+    assert!(!paths.tinc_conf().exists() && !paths.hosts_dir().exists());
 }
 
 /// With `HostsOverlayDirectory` set, the invited node's key is written to
@@ -295,11 +359,10 @@ fn replace_invite_rekeys_node_and_drops_old_device() {
     .unwrap();
     let alice_paths = cli_paths(alice.confbase.clone());
     let now = SystemTime::now();
-    let err =
-        tinc_tools::cmd::invite::invite(&alice_paths, None, "bob", false, &[], now).unwrap_err();
+    let err = invite(&alice_paths, None, "bob", false, &[], now).unwrap_err();
     assert!(err.to_string().contains("already exists"), "{err}");
     let env = [("KARTEI_NS".to_owned(), "mic92".to_owned())];
-    let url = tinc_tools::cmd::invite::invite(&alice_paths, None, "bob", true, &env, now)
+    let url = invite(&alice_paths, None, "bob", true, &env, now)
         .unwrap()
         .url;
     assert_eq!(alice.ctl().reload(), 0);

@@ -51,7 +51,6 @@ use std::io;
 use std::io::ErrorKind;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::path::PathBuf;
 use tinc_crypto::b64;
 
 /// `tinc init NAME` on the resolved `Paths`. Progress goes to stderr; stdout is
@@ -139,17 +138,16 @@ pub fn run(paths: &Paths, name: &str) -> Result<(), CmdError> {
 }
 
 /// Create the `tinc-up` stub at mode 0755 if it doesn't already exist.
-/// Returns the path when written so `join` can record it for rollback.
 ///
 /// Upstream's stub suggests `ifconfig`; we suggest iproute2 so a user
 /// who uncomments the example doesn't hit `command not found`.
 #[cfg(unix)]
-pub(crate) fn write_tinc_up_placeholder(paths: &Paths) -> Result<Option<PathBuf>, CmdError> {
+pub(crate) fn write_tinc_up_placeholder(paths: &Paths) -> Result<(), CmdError> {
     let up_path = paths.tinc_up();
     // `try_exists` then `O_EXCL`: belt-and-suspenders, but lets us
     // silently skip instead of erroring on EEXIST.
     if up_path.try_exists().map_err(io_err(&up_path))? {
-        return Ok(None);
+        return Ok(());
     }
     let mut f = open_nofollow(&up_path, OpenKind::CreateExcl, 0o755)?;
     f.write_all(
@@ -163,7 +161,7 @@ pub(crate) fn write_tinc_up_placeholder(paths: &Paths) -> Result<Option<PathBuf>
     .map_err(io_err(&up_path))?;
     // Explicit chmod: umask may have stripped the x bit from the create mode.
     fs::set_permissions(&up_path, fs::Permissions::from_mode(0o755)).map_err(io_err(&up_path))?;
-    Ok(Some(up_path))
+    Ok(())
 }
 
 /// Wrap an EACCES from confbase creation with a hint pointing at
