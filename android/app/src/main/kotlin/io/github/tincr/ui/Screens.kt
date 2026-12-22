@@ -19,29 +19,39 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Icon
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -50,6 +60,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -86,19 +97,17 @@ fun OnboardingScreen(onScan: () -> Unit, onLink: () -> Unit) {
     }
 }
 
-// Paste-a-link step of onboarding. `busy` while the exchange runs,
-// `error` is shown verbatim under the field.
+// Paste-a-link step of onboarding. `onBack` cancels a running join.
 @Composable
 fun JoinScreen(
-    link: String,
+    state: JoinState,
     onLink: (String) -> Unit,
-    busy: Boolean,
-    error: String?,
     onJoin: () -> Unit,
     onBack: () -> Unit,
 ) {
     Column(
-        Modifier.fillMaxSize().background(Palette.bg).statusBarsPadding().padding(horizontal = 24.dp),
+        Modifier.fillMaxSize().background(Palette.bg).statusBarsPadding()
+            .verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Spacer(Modifier.height(96.dp))
@@ -107,21 +116,66 @@ fun JoinScreen(
         Muted("It looks like tinc://join/… and works once.")
         Spacer(Modifier.height(28.dp))
         OutlinedTextField(
-            link, onLink, Modifier.fillMaxWidth(), enabled = !busy, singleLine = true,
-            label = { Text("Invitation link") }, isError = error != null,
-            supportingText = { if (error != null) Text(error, color = Palette.amberInk) },
+            state.link, onLink, Modifier.fillMaxWidth(), enabled = state.step == JoinStep.IDLE, singleLine = true,
+            label = { Text("Invitation link") }, isError = state.error != null,
+            supportingText = { state.error?.let { ErrorText(it) } },
         )
         Spacer(Modifier.height(20.dp))
-        if (busy) {
-            CircularProgressIndicator(color = Palette.blue)
-            Spacer(Modifier.height(12.dp))
-            Muted("Joining…")
-        } else {
+        if (state.step == JoinStep.IDLE) {
             BigButton("Join network", Icons.Filled.Link, primary = true, onJoin)
             Spacer(Modifier.height(14.dp))
             BigButton("Back", Icons.AutoMirrored.Filled.ArrowBack, primary = false, onBack)
+        } else {
+            CircularProgressIndicator(color = Palette.blue)
+            Spacer(Modifier.height(12.dp))
+            Muted("Joining…")
+            Spacer(Modifier.height(20.dp))
+            BigButton("Cancel", Icons.Filled.Close, primary = false, onBack)
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun ErrorText(error: JoinError) {
+    var details by rememberSaveable(error) { mutableStateOf(false) }
+    Column {
+        Text(error.text, color = Palette.amberInk, fontSize = 15.sp, lineHeight = 21.sp)
+        if (details) {
+            SelectionContainer { Text(error.details, color = Palette.grey, fontFamily = FontFamily.Monospace, fontSize = 12.sp) }
+        } else if (error.details.isNotEmpty()) {
+            Text(
+                "Details", color = Palette.blue, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.clickable(role = Role.Button) { details = true }.padding(vertical = 12.dp),
+            )
         }
     }
+}
+
+@Composable
+fun CameraDeniedDialog(onSettings: () -> Unit, onLink: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismiss,
+        title = { Text("Camera not allowed") },
+        text = {
+            Text(
+                "tincr needs the camera only to scan the invitation code. " +
+                    "You can allow it in the settings, or paste the invitation link instead.",
+            )
+        },
+        confirmButton = { TextButton(onSettings) { Text("Open settings") } },
+        dismissButton = { TextButton(onLink) { Text("Paste a link") } },
+    )
+}
+
+@Composable
+fun AlreadyJoinedDialog(network: String, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismiss,
+        title = { Text("You are already in $network") },
+        text = { Text("This device can only be in one network at a time, so tincr did not use the invitation.") },
+        confirmButton = { TextButton(onDismiss) { Text("OK") } },
+    )
 }
 
 @Composable

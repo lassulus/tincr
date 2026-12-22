@@ -27,8 +27,7 @@ class HostsJob : JobService() {
             )
         }
 
-        private fun config(context: Context) =
-            NetworkConfig.load(File(context.filesDir, "networks/default"))
+        private fun config(context: Context) = NetworkConfig.load(context.networkDir)
     }
 
     override fun onStartJob(params: JobParameters): Boolean {

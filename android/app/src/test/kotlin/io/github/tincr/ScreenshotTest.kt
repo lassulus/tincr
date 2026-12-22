@@ -1,13 +1,21 @@
 package io.github.tincr
 
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
 import com.github.takahirom.roborazzi.captureRoboImage
 import io.github.tincr.ui.AdvancedScreen
+import io.github.tincr.ui.AlreadyJoinedDialog
+import io.github.tincr.ui.CameraDeniedDialog
 import io.github.tincr.ui.Device
 import io.github.tincr.ui.HomeState
+import io.github.tincr.ui.JoinError
 import io.github.tincr.ui.JoinScreen
+import io.github.tincr.ui.JoinState
+import io.github.tincr.ui.JoinStep
 import io.github.tincr.ui.Link
 import io.github.tincr.ui.MainScreen
 import io.github.tincr.ui.Notice
@@ -43,9 +51,11 @@ class ScreenshotTest {
         ),
     )
 
-    private fun shot(name: String, content: @Composable () -> Unit) {
+    private fun shot(name: String, dialog: Boolean = false, content: @Composable () -> Unit) {
         compose.setContent { TincrTheme { content() } }
-        compose.onRoot().captureRoboImage("build/outputs/roborazzi/$name.png")
+        // A dialog is a root of its own.
+        val root = if (dialog) compose.onNode(isDialog()) else compose.onRoot()
+        root.captureRoboImage("build/outputs/roborazzi/$name.png")
     }
 
     @Composable
@@ -53,10 +63,20 @@ class ScreenshotTest {
         MainScreen(state, tab, onTab = {}, onToggle = {}, onHelpReport = {}, onSettings = {}, onVpnSettings = {})
 
     @Test fun onboarding() = shot("1_onboarding") { OnboardingScreen({}, {}) }
-    @Test fun join() = shot("1_join") { JoinScreen("tinc://join/example.org/" + "x".repeat(48), {}, false, null, {}, {}) }
-    @Test fun joinError() =
-        shot("1_join_error") { JoinScreen("nope", {}, false, "This is not an invitation link.", {}, {}) }
-    @Test fun joinBusy() = shot("1_join_busy") { JoinScreen("", {}, true, null, {}, {}) }
+    private val join = JoinState(open = true, link = "tinc://join/example.org/" + "x".repeat(48))
+
+    private fun joinShot(name: String, state: JoinState) = shot(name) { JoinScreen(state, {}, {}, {}) }
+
+    @Test fun joinIdle() = joinShot("1_join", join)
+    @Test fun joinError() {
+        val details = "Connecting to example.org port 655...\nCould not connect to 192.0.2.1:655: Connection refused (os error 111)"
+        joinShot("1_join_error", join.copy(error = JoinError(JoinError.UNREACHABLE, details)))
+        compose.onNodeWithText("Details").performClick()
+        compose.onRoot().captureRoboImage("build/outputs/roborazzi/1_join_error_details.png")
+    }
+    @Test fun joining() = joinShot("1_joining", join.copy(step = JoinStep.JOINING))
+    @Test fun cameraDenied() = shot("1_camera_denied", dialog = true) { CameraDeniedDialog({}, {}, {}) }
+    @Test fun alreadyJoined() = shot("2_already_joined", dialog = true) { AlreadyJoinedDialog("Family network") {} }
     @Test fun homeConnected() = shot("2_home_connected") { main(family, Tab.Home) }
     @Test fun homeOff() = shot("2_home_off") { main(family.copy(link = Link.Off), Tab.Home) }
     @Test fun homeConnecting() = shot("2_home_connecting") { main(family.copy(link = Link.Connecting), Tab.Home) }

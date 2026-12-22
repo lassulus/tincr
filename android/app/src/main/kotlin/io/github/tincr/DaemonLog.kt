@@ -25,13 +25,16 @@ class DaemonLog(dir: File, private val maxBytes: Long = 512 * 1024) {
 
     fun tail(maxLines: Int, maxBytes: Int = 32 * 1024): String {
         if (!file.isFile) return "(no log)"
-        RandomAccessFile(file, "r").use { f ->
-            val start = (f.length() - maxBytes).coerceAtLeast(0)
-            val buf = ByteArray((f.length() - start).toInt())
-            f.seek(start)
-            f.readFully(buf)
-            val lines = String(buf).trimEnd().lines().let { if (start > 0) it.drop(1) else it }
-            return lines.takeLast(maxLines).joinToString("\n")
-        }
+        return file.tail(maxBytes).lines().takeLast(maxLines).joinToString("\n")
     }
+}
+
+// The last whole lines that fit into `maxBytes`.
+fun File.tail(maxBytes: Int): String = RandomAccessFile(this, "r").use { f ->
+    val start = (f.length() - maxBytes).coerceAtLeast(0)
+    val buf = ByteArray((f.length() - start).toInt())
+    f.seek(start)
+    f.readFully(buf)
+    val text = String(buf).trimEnd()
+    if (start > 0) text.substringAfter('\n') else text
 }

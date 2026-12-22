@@ -37,6 +37,34 @@ data class Notice(val title: String, val body: String, val vpnSettings: Boolean 
     }
 }
 
+enum class JoinStep { IDLE, JOINING }
+
+// `open`: someone wants to join. When `joined`, all they get is an explanation.
+data class JoinState(
+    val joined: Boolean = false,
+    val open: Boolean = false,
+    val link: String = "",
+    val step: JoinStep = JoinStep.IDLE,
+    val error: JoinError? = null,
+)
+
+// `details` is for whoever helps, usually what tinc printed.
+class JoinError(val text: String, val details: String) : Exception(text) {
+    companion object {
+        const val INCOMPLETE = "This is not a complete invitation link. Copy the whole link again."
+        const val REFUSED = "Joining didn’t work. Try again. If it fails again, " +
+            "the invitation was probably used already or has expired. Ask for a new one."
+        const val UNREACHABLE = "Can’t reach the other computer. Check your internet connection, " +
+            "or ask whether it is switched on. Your invitation still works."
+        const val OFFLINE = "You’re offline. Connect to the internet and try again."
+        const val NO_ADDRESS = "This invitation has no address for this device. " +
+            "Ask for a new one and show them this message."
+        const val UNUSABLE = "This invitation can’t work on this device. " +
+            "Ask for a new one and show them this message."
+        const val FAILED = "Joining didn’t work. Try again. If it fails again, ask for a new invitation."
+    }
+}
+
 data class Device(
     val name: String,
     val role: String,

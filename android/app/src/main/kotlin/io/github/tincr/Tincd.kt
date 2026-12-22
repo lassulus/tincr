@@ -62,11 +62,11 @@ class Tincd(
 
         // Live tincd processes of this app, procfs shows no others.
         // With `dir` only those that run on it.
-        fun pids(dir: File? = null): List<Int> =
+        fun pids(dir: File? = null, binary: String = "libtincd.so"): List<Int> =
             File("/proc").list().orEmpty().mapNotNull { it.toIntOrNull() }.filter { pid ->
                 val argv = runCatching { File("/proc/$pid/cmdline").readText() }
                     .getOrDefault("").split('\u0000')
-                argv[0].endsWith("/libtincd.so") && (dir == null || dir.absolutePath in argv)
+                argv[0].endsWith("/$binary") && (dir == null || dir.absolutePath in argv)
             }
 
         // Stops every tincd on `dir`. An exec'd daemon outlives the app

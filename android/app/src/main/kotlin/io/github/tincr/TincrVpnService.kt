@@ -63,7 +63,7 @@ class TincrVpnService : VpnService() {
         val status: StateFlow<VpnStatus> = published
     }
 
-    private val dir by lazy { File(filesDir, "networks/default") }
+    private val dir by lazy { networkDir }
     private val prefs by lazy { getSharedPreferences(PREFS, MODE_PRIVATE) }
     private lateinit var core: VpnCore
 

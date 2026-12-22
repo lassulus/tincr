@@ -1,6 +1,10 @@
 package io.github.tincr
 
+import android.content.Context
 import java.io.File
+
+val Context.networkDir: File
+    get() = File(filesDir, "networks/default")
 
 data class CidrAddr(val address: String, val prefix: Int)
 

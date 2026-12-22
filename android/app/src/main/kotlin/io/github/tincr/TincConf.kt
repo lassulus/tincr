@@ -4,16 +4,18 @@ import java.io.File
 
 // What the app reads from tincd's own config files.
 object TincConf {
-    // tinc keys end at whitespace or '='.
-    private fun key(line: String) =
-        line.trim().takeWhile { !it.isWhitespace() && it != '=' }.lowercase()
+    // Key and value. tinc keys end at whitespace or '='.
+    fun entry(line: String): Pair<String, String> {
+        val key = line.trim().takeWhile { !it.isWhitespace() && it != '=' }
+        return key.lowercase() to line.trim().drop(key.length).trim().removePrefix("=").trim()
+    }
 
     // The first value of `k` and its line.
     private fun first(f: File, k: String): IndexedValue<String>? =
         f.takeIf { it.isFile }?.readLines().orEmpty().withIndex()
-            .filter { key(it.value) == k }
-            .map { (n, line) -> IndexedValue(n, line.trim().drop(k.length).trim().removePrefix("=").trim()) }
-            .firstOrNull { it.value.isNotEmpty() }
+            .map { (n, line) -> n to entry(line) }
+            .firstOrNull { (_, e) -> e.first == k && e.second.isNotEmpty() }
+            ?.let { (n, e) -> IndexedValue(n, e.second) }
 
     fun name(dir: File): String? = first(File(dir, "tinc.conf"), "name")?.value
 

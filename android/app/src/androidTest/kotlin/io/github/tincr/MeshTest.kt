@@ -7,6 +7,7 @@ import android.net.NetworkCapabilities
 import android.net.VpnService
 import android.os.Process
 import io.github.tincr.VpnCore.Phase
+import io.github.tincr.ui.JoinStep
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
@@ -229,7 +230,11 @@ class MeshTest {
             inv.readText().replaceFirst("#--", "Ifconfig = 10.243.42.42/16\nRoute = 10.243.0.0/16\n#--"),
         )
 
-        Join.run(ctx, phoneDir, "tinc://join/$url")
+        val joiner = Joiner.get(ctx)
+        joiner.open("tinc://join/$url")
+        joiner.start()
+        poll(10_000, "end of the join") { joiner.state.value.step == JoinStep.IDLE }
+        assertTrue("${joiner.state.value}", joiner.state.value.joined)
 
         assertTrue(File(phoneDir, "tinc.conf").readText().contains("ConnectTo = gate"))
         assertTrue(File(phoneDir, "vpn.conf").readText() == "inviter gate\naddress 10.243.42.42/16\nroute 10.243.0.0/16\n")

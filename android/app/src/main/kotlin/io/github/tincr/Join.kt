@@ -1,69 +1,34 @@
 package io.github.tincr
 
-import android.content.Context
+import io.github.tincr.ui.JoinError
 import java.io.File
 import java.net.InetAddress
 
-class JoinError(message: String) : Exception(message)
-
-// Accepts an invitation by exec'ing libtinc.so, then derives vpn.conf
-// from the Ifconfig, Route and BundleUrl lines the inviter put into the invitation.
+// Reads invitation links, and derives vpn.conf from the Ifconfig, Route and
+// BundleUrl lines the inviter put into the invitation.
 object Join {
-    private val SLUG = Regex("[0-9A-Za-z_-]{48}")
+    private val LINK = Regex("""(\[[^\s\]]+]|[^\s/:\[\]<>()"']+)(:\d+)?/[0-9A-Za-z_-]{48}(?![0-9A-Za-z_-])""")
+    private const val DEVICE = "DeviceType = fd\nDevice = @tincr-tun\n"
+    private val LITERAL = Regex("""\d{1,3}(\.\d{1,3}){3}|[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*""")
 
-    // `tinc://join/HOST[:PORT]/SLUG`, `tinc:HOST/SLUG` or the bare form.
-    fun parseLink(s: String): String? {
-        val t = s.trim()
-            .removePrefix("tinc://join/")
-            .removePrefix("tinc://")
-            .removePrefix("tinc:")
-        val slash = t.lastIndexOf('/')
-        if (slash <= 0 || !SLUG.matches(t.substring(slash + 1))) return null
-        return t
-    }
+    // `HOST[:PORT]/SLUG` out of a link or a whole message.
+    fun parseLink(s: String): String? = LINK.find(s)?.value
 
-    fun run(context: Context, dir: File, link: String) {
-        val url = parseLink(link) ?: throw JoinError("This is not an invitation link.")
-        val tinc = File(context.applicationInfo.nativeLibraryDir, "libtinc.so")
-        val tmp = File(dir.parentFile, dir.name + ".join").apply {
-            deleteRecursively()
-            mkdirs()
-        }
-        val p = ProcessBuilder(tinc.absolutePath, "--batch", "-c", tmp.absolutePath, "join", url)
-            .redirectErrorStream(true).start()
-        val out = p.inputStream.bufferedReader().readText()
-        if (p.waitFor() != 0) {
-            tmp.deleteRecursively()
-            throw JoinError(out.lines().lastOrNull { it.isNotBlank() } ?: "join failed")
-        }
-        try {
-            finish(tmp)
-        } catch (e: Exception) {
-            tmp.deleteRecursively()
-            throw e
-        }
-        dir.deleteRecursively()
-        if (!tmp.renameTo(dir)) throw JoinError("cannot move config into place")
-    }
-
+    // May run again after an interruption.
     internal fun finish(dir: File) {
-        val data = File(dir, "invitation-data").readLines()
-        val vpn = vpnConf(data)
-        File(dir, "vpn.conf").writeText(vpn)
-        File(dir, "tinc.conf").appendText("DeviceType = fd\nDevice = @tincr-tun\n")
+        File(dir, "vpn.conf").writeText(vpnConf(File(dir, "invitation-data").readLines()))
+        val conf = File(dir, "tinc.conf")
+        if (DEVICE !in conf.readText()) conf.appendText(DEVICE)
         File(dir, "tinc-up").delete()
+        // A second copy of the key, if tinc was killed right at the end.
+        File(dir, "ed25519_key.priv.pending").delete()
     }
-
-    private fun key(line: String) = line.substringBefore('=').trim().lowercase()
-    private fun value(line: String) = line.substringAfter('=', "").trim()
-
-    private fun ownName(data: List<String>) =
-        data.firstOrNull { key(it) == "name" }?.let(::value) ?: throw JoinError("invitation has no Name")
 
     // First chunk (up to the next `Name =`) is our config, later chunks
     // are peers' host files whose Address must not sit inside a route.
     internal fun vpnConf(data: List<String>): String {
-        val own = ownName(data)
+        val entries = data.map(TincConf::entry)
+        val own = entries.firstOrNull { it.first == "name" }?.second
         var network: String? = null
         var inviter: String? = null
         var bundle: String? = null
@@ -71,25 +36,30 @@ object Join {
         val routes = mutableListOf<CidrAddr>()
         val peerAddrs = mutableListOf<String>()
         var chunk = 0
-        for (line in data) {
-            if (line.startsWith("#")) continue
-            val k = key(line)
-            val v = value(line)
+        for ((k, v) in entries) {
             if (k == "name" && v != own) chunk++
             when {
                 chunk == 0 && k == "netname" -> network = v
                 chunk == 0 && k == "connectto" && inviter == null -> inviter = v
                 chunk == 0 && k == "bundleurl" -> bundle = v
-                chunk == 0 && k == "ifconfig" -> cidr(v)?.let(addrs::add)
-                chunk == 0 && k == "route" -> cidr(v.substringBefore(' '))?.let(routes::add)
+                chunk == 0 && k == "ifconfig" ->
+                    cidr(v)?.takeUnless { literal(it.address)!!.isAnyLocalAddress }?.let(addrs::add)
+                chunk == 0 && k == "route" -> cidr(v.substringBefore(' '))?.let { routes.add(subnet(it)) }
                 chunk > 0 && k == "address" -> peerAddrs.add(v.substringBefore(' '))
             }
         }
-        if (addrs.isEmpty()) throw JoinError("The invitation carries no address for this device.")
+        if (addrs.isEmpty()) {
+            throw JoinError(
+                JoinError.NO_ADDRESS,
+                "The invitation has no usable Ifconfig line, see tinc(8). To invite this device again:\ntinc invite --replace $own",
+            )
+        }
         for (a in peerAddrs) {
-            val ip = runCatching { literal(a) }.getOrNull() ?: continue
-            val hit = (routes + addrs.map { subnet(it) }).firstOrNull { contains(it, ip) }
-            if (hit != null) throw JoinError("Peer address $a lies inside routed ${hit.address}/${hit.prefix}.")
+            val ip = literal(a) ?: continue
+            val hit = (routes + addrs.map { subnet(it) }).firstOrNull { subnet(CidrAddr(ip.hostAddress!!, it.prefix)) == it }
+            if (hit != null) {
+                throw JoinError(JoinError.UNUSABLE, "Peer address $a lies inside routed ${hit.address}/${hit.prefix}.")
+            }
         }
         return buildString {
             network?.let { append("network $it\n") }
@@ -100,15 +70,18 @@ object Join {
         }
     }
 
+    // Null for what VpnService.Builder would refuse at every start.
     private fun cidr(s: String): CidrAddr? {
-        val (a, p) = s.split('/').takeIf { it.size == 2 } ?: return null
-        return CidrAddr(a, p.toIntOrNull() ?: return null)
+        val address = s.substringBefore('/')
+        val prefix = s.substringAfter('/', "").toIntOrNull() ?: return null
+        val ip = literal(address) ?: return null
+        if (ip.isLoopbackAddress || prefix !in 0..ip.address.size * 8) return null
+        return CidrAddr(address, prefix)
     }
 
     // Only IP literals. Hostnames are not resolved here.
     private fun literal(s: String): InetAddress? =
-        if (s.any { it.isLetter() && it !in "abcdefABCDEF" } || (':' !in s && s.count { it == '.' } != 3)) null
-        else InetAddress.getByName(s)
+        if (LITERAL.matches(s)) runCatching { InetAddress.getByName(s) }.getOrNull() else null
 
     private fun subnet(c: CidrAddr): CidrAddr {
         val b = InetAddress.getByName(c.address).address
@@ -117,19 +90,5 @@ object Join {
             b[i] = (b[i].toInt() and (0xFF shl (8 - keep) and 0xFF)).toByte()
         }
         return CidrAddr(InetAddress.getByAddress(b).hostAddress!!, c.prefix)
-    }
-
-    private fun contains(net: CidrAddr, ip: InetAddress): Boolean {
-        val n = InetAddress.getByName(net.address).address
-        val a = ip.address
-        if (n.size != a.size) return false
-        var bits = net.prefix
-        for (i in n.indices) {
-            if (bits <= 0) return true
-            val mask = if (bits >= 8) 0xFF else (0xFF shl (8 - bits)) and 0xFF
-            if ((n[i].toInt() and mask) != (a[i].toInt() and mask)) return false
-            bits -= 8
-        }
-        return true
     }
 }
