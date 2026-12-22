@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.net.Uri
 import android.net.VpnService
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
@@ -21,6 +22,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.tincr.VpnCore.Phase
 import io.github.tincr.ui.CameraDeniedDialog
 import io.github.tincr.ui.HomeState
@@ -42,6 +44,7 @@ import kotlinx.coroutines.withContext
 
 private const val LINK = "link"
 private const val SCANNING = "scanning"
+private const val UNREACHABLE_AFTER_MS = 15_000L
 
 private enum class Page { MAIN, SETTINGS, LOG }
 
@@ -118,14 +121,24 @@ class MainActivity : ComponentActivity() {
     private fun App() {
         val join by joiner.state.collectAsState()
         var tab by rememberSaveable { mutableStateOf(Tab.Home) }
-        // Joining or leaving a network starts over.
-        var page by rememberSaveable(join.joined) { mutableStateOf(Page.MAIN) }
+        var page by rememberSaveable { mutableStateOf(Page.MAIN) }
+        // Another network starts at home.
+        LaunchedEffect(join.open) { if (join.open) page = Page.MAIN }
         val status by TincrVpnService.status.collectAsState()
         // Read again whenever a join or leaving ends. What we know about one
         // network says nothing about the next.
         val config = remember(join.joined, join.step) { NetworkConfig.load(networkDir) }
         var nodes by remember(config) { mutableStateOf(emptyMap<String, Boolean>()) }
         var subnets by remember(config) { mutableStateOf(emptyMap<String, List<String>>()) }
+        fun anyPeer() = nodes.any { (name, online) -> online && name != config.name }
+        // Connected once any peer is reachable, so the ring does not turn
+        // green on a daemon that is up but alone.
+        val link = when (status.phase) {
+            Phase.OFF, Phase.STOPPING -> Link.Off
+            Phase.STARTING -> Link.Connecting
+            Phase.ASLEEP -> Link.Sleeping
+            Phase.ON -> if (anyPeer()) Link.Connected else Link.Connecting
+        }
         var cameraDenied by rememberSaveable { mutableStateOf(false) }
         val camera = rememberLauncherForActivityResult(RequestPermission()) { granted ->
             if (granted) scanning = true else cameraDenied = true
@@ -142,8 +155,14 @@ class MainActivity : ComponentActivity() {
                 }
                 subnets = known
                 nodes = up
-                delay(pollDelayMillis(status.phase, anyPeer(nodes)) ?: break)
+                delay(pollDelayMillis(status.phase, anyPeer()) ?: break)
             }
+        }
+        val online by remember { online(this) }.collectAsStateWithLifecycle(true)
+        var unreachable by remember(link, online) { mutableStateOf(false) }
+        LaunchedEffect(link, online) {
+            delay(UNREACHABLE_AFTER_MS)
+            unreachable = link == Link.Connecting
         }
         if (scanning) {
             var wrongCode by remember { mutableStateOf(false) }
@@ -196,14 +215,22 @@ class MainActivity : ComponentActivity() {
         when (if (join.step == JoinStep.LEAVING) Page.SETTINGS else page) {
             Page.MAIN -> {
                 BackHandler(tab != Tab.Home) { tab = Tab.Home }
+                val notice = when {
+                    status.lockdown -> Notice.Lockdown
+                    status.phase == Phase.OFF -> refusal ?: status.error?.let(Notice::stopped)
+                    !online -> Notice.NoInternet
+                    unreachable -> Notice.Unreachable
+                    else -> null
+                }
+                val devices = remember(config, nodes, subnets) { devices(config, nodes, subnets) }
                 MainScreen(
-                    remember(status, nodes, subnets, config, refusal) { homeState(config, network, status, nodes, subnets) },
+                    HomeState(network, link, devices, notice),
                     tab, onTab = { tab = it },
                     // Stopping shows as off, so a tap then means on.
                     onToggle = {
                         if (status.phase == Phase.OFF || status.phase == Phase.STOPPING) prepareAndStart() else stop()
                     },
-                    onHelpReport = { sendHelpReport(DaemonLog(networkDir).tail(200)) },
+                    onHelpReport = { sendHelpReport(refusal?.run { details.ifEmpty { title } } ?: status.error) },
                     onSettings = { page = Page.SETTINGS },
                     onVpnSettings = { startActivity(Intent(Settings.ACTION_VPN_SETTINGS)) },
                 )
@@ -236,42 +263,15 @@ class MainActivity : ComponentActivity() {
 
     private fun version() = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
 
-    private fun anyPeer(nodes: Map<String, Boolean>): Boolean {
-        val self = TincConf.name(networkDir)
-        return nodes.any { (name, online) -> online && name != self }
-    }
-
-    // Connected once any peer is reachable, so the ring does not turn
-    // green on a daemon that is up but alone.
-    private fun homeState(
-        cfg: NetworkConfig,
-        network: String,
-        status: VpnStatus,
-        nodes: Map<String, Boolean>,
-        subnets: Map<String, List<String>>,
-    ): HomeState {
-        val link = when (status.phase) {
-            Phase.OFF, Phase.STOPPING -> Link.Off
-            Phase.STARTING -> Link.Connecting
-            Phase.ASLEEP -> Link.Sleeping
-            Phase.ON -> if (anyPeer(nodes)) Link.Connected else Link.Connecting
-        }
-        return HomeState(
-            network = network,
-            link = link,
-            devices = devices(cfg, nodes, subnets),
-            notice = when {
-                status.lockdown -> Notice.Lockdown
-                status.phase != Phase.OFF -> null
-                else -> refusal ?: status.error?.let(Notice::stopped)
-            },
-        )
-    }
-
-    private fun sendHelpReport(log: String) {
+    private fun sendHelpReport(error: String?) {
+        val log = DaemonLog(networkDir).tail(200)
+        val report = """
+            tincr ${version()}, Android ${Build.VERSION.RELEASE}, ${Build.MANUFACTURER} ${Build.MODEL}
+            VPN: ${TincrVpnService.status.value.phase}, ${error ?: "no error"}
+        """.trimIndent() + "\n\n" + log
         val send = Intent(Intent.ACTION_SEND).setType("text/plain")
             .putExtra(Intent.EXTRA_SUBJECT, "tincr help report")
-            .putExtra(Intent.EXTRA_TEXT, log)
+            .putExtra(Intent.EXTRA_TEXT, report)
         startActivity(Intent.createChooser(send, "Share help report"))
     }
 

@@ -93,8 +93,8 @@ class ScreenshotTest {
     @Test fun devices() = shot("3_devices") { main(family, Tab.Devices) }
     @Test fun devicesNoInternet() =
         shot("3_devices_no_internet") { main(family.copy(notice = Notice.NoInternet), Tab.Devices) }
-    @Test fun homeNewPhone() =
-        shot("2_home_new_phone") { main(family.copy(link = Link.Off, notice = Notice.NewPhone), Tab.Home) }
+    @Test fun homeUnreachable() =
+        shot("2_home_unreachable") { main(family.copy(link = Link.Connecting, notice = Notice.Unreachable), Tab.Home) }
     @Test fun homeLockdown() = shot("2_home_lockdown") { main(family.copy(notice = Notice.Lockdown), Tab.Home) }
     @Test fun homeDenied() =
         shot("2_home_denied") { main(family.copy(link = Link.Off, notice = Notice.Denied), Tab.Home) }

@@ -4,16 +4,22 @@ package io.github.tincr.ui
 enum class Link { Connected, Connecting, Sleeping, Off }
 
 // Degraded states are phrased as instructions, never diagnoses.
-// `vpnSettings`: only Android's VPN settings can fix it.
-data class Notice(val title: String, val body: String, val vpnSettings: Boolean = false) {
+// `vpnSettings`: only Android's VPN settings can fix it. `details` is for
+// whoever helps.
+data class Notice(
+    val title: String,
+    val body: String,
+    val vpnSettings: Boolean = false,
+    val details: String = "",
+) {
     companion object {
         val NoInternet = Notice(
             "No internet connection",
             "The network will reconnect by itself when you’re back online.",
         )
-        val NewPhone = Notice(
-            "This looks like a new phone",
-            "Ask the person who invited you for a fresh invitation.",
+        val Unreachable = Notice(
+            "No device can be reached",
+            "They may be switched off, or your internet connection does not let tincr through.",
         )
 
         // Always-on VPN with "Block connections without VPN". The app
@@ -28,12 +34,16 @@ data class Notice(val title: String, val body: String, val vpnSettings: Boolean 
         // asking, while another app is the Always-on VPN.
         val Denied = Notice(
             "Android did not allow the VPN",
-            "If you were not asked, another app is set as Always-on VPN. " +
-                "Turn that off in the VPN settings, then try again.",
+            "tincr needs this permission. Tap the button again and choose OK. " +
+                "If you were not asked, another app is set as Always-on VPN. Turn that off in the VPN settings.",
             vpnSettings = true,
         )
 
-        fun stopped(reason: String) = Notice("The VPN turned itself off", reason)
+        fun stopped(reason: String) = Notice(
+            "The VPN turned itself off",
+            "Tap the button to try again. If it keeps happening, share a help report.",
+            details = reason,
+        )
     }
 }
 

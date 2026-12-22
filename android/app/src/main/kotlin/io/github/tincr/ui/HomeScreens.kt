@@ -124,7 +124,7 @@ private fun HomeTab(
                 PowerButton(state.link, onToggle)
                 Spacer(Modifier.width(24.dp))
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Status(state.link)
+                    Status(state)
                     Spacer(Modifier.height(16.dp))
                     DevicesCard(state, onDevices)
                 }
@@ -133,7 +133,7 @@ private fun HomeTab(
             Column(Modifier.padding(vertical = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 PowerButton(state.link, onToggle)
                 Spacer(Modifier.height(28.dp))
-                Status(state.link)
+                Status(state)
             }
             DevicesCard(state, onDevices)
         }
@@ -167,13 +167,15 @@ private fun headline(link: Link) = when (link) {
 }
 
 @Composable
-private fun Status(link: Link) {
-    Title(headline(link))
+private fun Status(state: HomeState) {
+    Title(headline(state.link))
     Spacer(Modifier.height(8.dp))
     Muted(
-        when (link) {
-            Link.Connected -> "The other devices can be reached. Everything else works as usual."
-            Link.Connecting -> "This usually takes a few seconds."
+        when (state.link) {
+            Link.Connected -> (if (state.onlineCount == state.devices.size) "The other devices can be reached."
+            else "The devices that are online can be reached.") +
+                if (state.notice == null) " Everything else works as usual." else ""
+            Link.Connecting -> if (state.notice == null) "This usually takes a few seconds." else "tincr keeps trying."
             Link.Sleeping -> "Saving battery. The other devices are reached as soon as you need them."
             Link.Off -> "Tap the button to connect."
         },
@@ -277,5 +279,6 @@ private fun NoticeBanner(n: Notice, onVpnSettings: () -> Unit) {
         Spacer(Modifier.height(2.dp))
         Text(n.body, color = palette.amber, fontSize = 15.sp, lineHeight = 21.sp)
         if (n.vpnSettings) TextLink("Open VPN settings", onVpnSettings)
+        Details(n.details)
     }
 }
