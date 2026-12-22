@@ -3,8 +3,12 @@ package io.github.tincr
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
 
-// tincd's stderr, rotated to tincd.log.1 past maxBytes.
+private val TIME = DateTimeFormatter.ofPattern("MM-dd HH:mm:ss")
+
+// tincd's stderr with the local time, rotated to tincd.log.1 past maxBytes.
 class DaemonLog(dir: File, private val maxBytes: Long = 512 * 1024) {
     val file = File(dir, "tincd.log")
     private val old = File(dir, "tincd.log.1")
@@ -18,7 +22,7 @@ class DaemonLog(dir: File, private val maxBytes: Long = 512 * 1024) {
             file.renameTo(old)
         }
         try {
-            file.appendText(line + "\n")
+            file.appendText("${LocalDateTime.now().format(TIME)} $line\n")
         } catch (_: IOException) {
         }
     }

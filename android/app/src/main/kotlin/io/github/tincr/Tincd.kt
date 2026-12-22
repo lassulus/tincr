@@ -13,7 +13,6 @@ import kotlin.concurrent.thread
 class Tincd(
     context: Context,
     private val dir: File,
-    private val logLevel: Int = 2,
     private val onLine: (String) -> Unit = {},
     private val onExit: (Int) -> Unit = {},
 ) {
@@ -34,7 +33,6 @@ class Tincd(
                 "-D",
                 "--config", dir.absolutePath,
                 "--pidfile", File(dir, "tincd.pid").absolutePath,
-                "--debug", logLevel.toString(),
             ) + options.flatMap { listOf("-o", it) },
         ).redirectErrorStream(true).start()
         process = p

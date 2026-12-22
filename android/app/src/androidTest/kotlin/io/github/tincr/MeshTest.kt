@@ -249,6 +249,8 @@ class MeshTest {
     }
 
     private fun bringUpAndCheck() {
+        // The UDP path shows only in debug lines.
+        editConf(phoneDir) { it + "LogLevel = 2\n" }
         allowVpn()
         start()
 

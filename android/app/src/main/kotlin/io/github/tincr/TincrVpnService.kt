@@ -259,7 +259,7 @@ class TincrVpnService : VpnService() {
         this.tun = tun
         val server = TunFdServer(TUN_SOCKET, tun.fileDescriptor).also { fdServer = it }
         val tincd = Tincd(
-            this, dir, config.logLevel,
+            this, dir,
             onLine = { post(launch, Event.Line(it)) },
             onExit = { post(launch, Event.Exited(it)) },
         ).also { daemon = it }

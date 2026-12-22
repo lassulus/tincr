@@ -12,10 +12,11 @@ class DaemonLogTest {
         val dir = Files.createTempDirectory("daemonlog").toFile()
         val log = DaemonLog(dir, maxBytes = 100)
         repeat(50) { log.append("line $it") }
-        assertTrue(log.file.length() <= 100 + 8)
+        assertTrue(log.file.length() <= 100 + 30)
         assertTrue(dir.resolve("tincd.log.1").isFile)
-        assertEquals("line 48\nline 49", log.tail(2))
-        assertEquals("line 49", DaemonLog(dir).tail(5, maxBytes = 12).lines().last())
+        val time = Regex("""\d\d-\d\d \d\d:\d\d:\d\d """)
+        assertEquals(listOf("line 48", "line 49"), log.tail(2).lines().map { it.replaceFirst(time, "") })
+        assertEquals("line 49", DaemonLog(dir).tail(5, maxBytes = 30).replaceFirst(time, ""))
         dir.deleteRecursively()
     }
 
