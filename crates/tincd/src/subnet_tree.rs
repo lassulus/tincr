@@ -75,6 +75,15 @@ impl Owner {
         }
     }
 
+    /// The node the addresses belong to, awake or asleep.
+    #[must_use]
+    pub(crate) fn name(&self) -> Option<&str> {
+        match self {
+            Self::Node(name) | Self::HeldFor(name) => Some(name),
+            Self::Broadcast => None,
+        }
+    }
+
     /// Weight and owner levels of the routing order. Not derived: the
     /// variant order must not decide routing. A stand-in keeps the
     /// sleeper's weight and ranks [`STAND_IN_WEIGHT`] worse. On a tie
@@ -318,7 +327,7 @@ impl SubnetTree {
         }
     }
 
-    fn entries(&self) -> impl Iterator<Item = (&Subnet, &Owner)> {
+    pub(crate) fn entries(&self) -> impl Iterator<Item = (&Subnet, &Owner)> {
         self.mac
             .iter()
             .map(|k| (&k.subnet, &k.owner))
