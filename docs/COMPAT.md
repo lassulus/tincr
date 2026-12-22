@@ -139,6 +139,10 @@ Things that work in both daemons but not identically.
   `INTERFACE`/`DEBUG`, but `NOTIFY_SOCKET`, `LISTEN_*` and `WATCHDOG_*`
   are removed. Per-event hooks (`host-up`, `subnet-up`, …) are spawned without
   waiting. Only `tinc-up`/`tinc-down` block.
+- **An interrupted join does not use up the invitation.** C uses it up
+  when it sends the config. tincr ties it to the first device that
+  fetches it, which can start over until `InvitationExpire`. This needs
+  tincr on both ends. C treats started invitations as used up.
 - **A failing `invitation-created` hook aborts `tinc invite`.** C
   ignores the exit status. tincr removes the invitation file and
   prints no URL, so a hook that allocates addresses or registers the

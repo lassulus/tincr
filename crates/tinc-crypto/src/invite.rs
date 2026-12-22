@@ -197,7 +197,7 @@ pub fn fingerprint_hash(fp: &str) -> [u8; COOKIE_LEN] {
 /// `sha512(cookie || fingerprint(pk))[..18]`: the invitation's filename.
 /// The cookie is a bearer token, so the file is named by this hash rather
 /// than the cookie; the daemon recomputes it from the cookie received over
-/// SPTPS and renames the file to `.used`. Cookie first, fingerprint second
+/// SPTPS. Cookie first, fingerprint second
 /// — the fingerprint binds the name to the invitation key. The intermediate
 /// buffer is zeroized.
 #[must_use]

@@ -18,6 +18,7 @@
 #![forbid(unsafe_code)]
 
 pub mod hostdirs;
+pub mod invitations;
 pub mod name;
 pub mod parse;
 pub mod pem;

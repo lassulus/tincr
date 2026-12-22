@@ -57,11 +57,9 @@ use std::time::{Duration, SystemTime};
 use qrcode::render::unicode::Dense1x2;
 use qrcode::{EcLevel, QrCode};
 use rand_core::Rng;
-use tinc_conf::Config;
+use tinc_conf::{Config, invitations};
 use tinc_crypto::b64;
-use tinc_crypto::invite::{
-    COOKIE_LEN, Headers, SLUG_PART_LEN, build_slug, cookie_filename, valid_env_key,
-};
+use tinc_crypto::invite::{COOKIE_LEN, Headers, build_slug, cookie_filename, valid_env_key};
 use tinc_crypto::os_rng;
 use tinc_crypto::sign::SigningKey;
 use zeroize::Zeroizing;
@@ -185,16 +183,18 @@ pub fn invite(
     let inv_dir = paths.invitations_dir();
     makedir(&inv_dir, 0o700)?;
 
-    // Sweep invitations/: unlink 24-char-named files older than a week, count the
-    // survivors. Zero survivors means the invitation key can be rotated, rendering
-    // any leaked old key useless.
+    // Sweep expired invitations, count the rest. Zero means the invitation key can
+    // be rotated, rendering any leaked old key useless. Started ones count: their
+    // device comes back with the same URL, which names the key.
     // Same lifetime the daemon accepts, or we'd delete live invitations.
     let lifetime = tinc_conf::read_server_config(&paths.confbase)
         .ok()
         .and_then(|c| c.lookup("InvitationExpire").next()?.get_int().ok())
         .and_then(|v| u64::try_from(v).ok())
         .map_or(EXPIRY, Duration::from_secs);
-    let live_count = sweep_expired(&inv_dir, now, lifetime)?;
+    let live_count = invitations::sweep(&inv_dir, now, lifetime)
+        .map_err(io_err(&inv_dir))?
+        .count;
 
     // Load or generate invitation key
     let key_path = paths.invitation_key();
@@ -373,49 +373,6 @@ fn run_created_hook(paths: &Paths, inv_path: &Path, env: &[(&str, &str)]) -> Res
             "invitation-created script failed: {status}"
         )))
     }
-}
-
-/// Expiry sweep plus live count over `inv_dir`: entries with a 24-char
-/// (`SLUG_PART_LEN`) name are unlinked if `mtime + lifetime < now`, else counted;
-/// other names are skipped. `now` is injectable so tests needn't touch mtimes.
-fn sweep_expired(inv_dir: &Path, now: SystemTime, lifetime: Duration) -> Result<u32, CmdError> {
-    let deadline = now.checked_sub(lifetime).unwrap_or(SystemTime::UNIX_EPOCH);
-
-    let mut count = 0u32;
-    let entries = fs::read_dir(inv_dir).map_err(io_err(inv_dir))?;
-    for entry in entries {
-        // We propagate per-entry errors immediately — if readdir
-        // fails partway, the count is meaningless anyway.
-        let entry = entry.map_err(io_err(inv_dir))?;
-        let name = entry.file_name();
-
-        // The 24-char filter. `OsStr::len()` is bytes; on Unix that's
-        // fine. The b64 alphabet is all ASCII, so 24 bytes = 24 chars.
-        if name.len() != SLUG_PART_LEN {
-            continue;
-        }
-
-        let path = entry.path();
-        // stat failure is logged-and-skipped, not fatal — `metadata`
-        // failing on a single file shouldn't kill the whole sweep.
-        let Ok(meta) = entry.metadata() else {
-            continue;
-        };
-        let Ok(mtime) = meta.modified() else {
-            // Platform without mtime support? Treat as live; safer
-            // than deleting.
-            count += 1;
-            continue;
-        };
-
-        if mtime < deadline {
-            // Best-effort; if it fails the next sweep retries.
-            let _ = fs::remove_file(&path);
-        } else {
-            count += 1;
-        }
-    }
-    Ok(count)
 }
 
 /// Write the invitation private key.
@@ -647,6 +604,7 @@ mod tests {
     use crate::testutil;
     use crate::testutil::ConfDir;
     use std::os::unix::fs::PermissionsExt;
+    use tinc_crypto::invite::SLUG_PART_LEN;
 
     /// `tinc init NAME` then append `Address = HOST` to `hosts/NAME`.
     /// init doesn't write Address (it's per-installation, not
@@ -775,66 +733,6 @@ mod tests {
             panic!("wrong variant: {err:?}")
         };
         assert!(msg.contains("No Address"), "{msg}");
-    }
-
-    // sweep_expired
-
-    /// 24-char filename → counted. Other lengths → ignored. The
-    /// `ed25519_key.priv` (16 chars) and `.` `..` filter.
-    #[test]
-    fn sweep_filters_by_filename_length() {
-        let dir = tempfile::tempdir().unwrap();
-        let inv = dir.path().join("inv");
-        fs::create_dir(&inv).unwrap();
-
-        // 24 chars: counted.
-        fs::write(inv.join("a".repeat(24)), "").unwrap();
-        fs::write(inv.join("b".repeat(24)), "").unwrap();
-        // 16 chars (the key): not counted.
-        fs::write(inv.join("ed25519_key.priv"), "").unwrap();
-        // 23 chars: not counted.
-        fs::write(inv.join("c".repeat(23)), "").unwrap();
-
-        let count = sweep_expired(&inv, SystemTime::now(), EXPIRY).unwrap();
-        assert_eq!(count, 2);
-
-        // Nothing deleted (all fresh).
-        assert_eq!(fs::read_dir(&inv).unwrap().count(), 4);
-    }
-
-    /// Expired files deleted, fresh files survive. `now` parameterized
-    /// so we don't need to mess with futimes.
-    #[test]
-    fn sweep_deletes_expired() {
-        let dir = tempfile::tempdir().unwrap();
-        let inv = dir.path().join("inv");
-        fs::create_dir(&inv).unwrap();
-
-        let live = inv.join("a".repeat(24));
-        let dead = inv.join("z".repeat(24));
-        fs::write(&live, "").unwrap();
-        fs::write(&dead, "").unwrap();
-
-        // Both files were just written with the same mtime, so backdate `dead` via
-        // `nix` utimes (already a dep) instead of sleeping.
-        let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
-        let old_tv = nix::sys::time::TimeVal::new(1_000_000, 0);
-        nix::sys::stat::utimes(&dead, &old_tv, &old_tv).unwrap();
-
-        // now = 8 days after `dead`'s mtime. `dead` is expired
-        // (deadline = now - 7d = old + 1d > old). `live` has mtime
-        // = real-now, well after the deadline.
-        let sweep_now = old + Duration::from_hours(192);
-
-        // A 9-day InvitationExpire keeps it.
-        assert_eq!(
-            sweep_expired(&inv, sweep_now, Duration::from_hours(216)).unwrap(),
-            2
-        );
-        let count = sweep_expired(&inv, sweep_now, EXPIRY).unwrap();
-        assert_eq!(count, 1, "live should be counted, dead should not");
-        assert!(live.exists());
-        assert!(!dead.exists(), "dead should be deleted");
     }
 
     // invite() — the contract test

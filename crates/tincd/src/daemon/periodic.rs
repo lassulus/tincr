@@ -645,6 +645,7 @@ impl Daemon {
                             "Failed to read invitation key: {e}");
             }
         }
+        self.sweep_invitations();
 
         // subnet diff.
         // Only configured subnets: learned MACs are ours too, but not config's.

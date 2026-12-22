@@ -19,9 +19,7 @@
 //! to C tinc. Row schemas (`NodeRow` etc.) live in
 //! [`ctl::rows`](crate::ctl::rows); this module is dispatch + formatting.
 //!
-//! Stricter than C tinc: `recv_row` validates the reply code per row,
-//! and `dump invitations` requires filenames to be exactly 24 base64
-//! chars (the daemon's invite lookup is exact-24 anyway).
+//! Stricter than C tinc: `recv_row` validates the reply code per row.
 
 use std::fs;
 use std::io::{BufRead, BufReader};
@@ -33,8 +31,7 @@ use crate::names::{Paths, check_id};
 // Row schemas are wire-level, shared with `info`/`top`/`tinc-auth`.
 // Re-exported so existing `cmd::dump::{NodeRow,…}` paths keep working.
 pub use crate::ctl::rows::{ConnRow, EdgeRow, NodeRow, StatusBit, SubnetRow, strip_weight};
-use std::io::ErrorKind;
-use tinc_crypto::invite::SLUG_PART_LEN;
+use tinc_conf::invitations::{self, State};
 
 /// Which `dump` sub-verb.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,54 +124,26 @@ pub struct InviteRow {
     pub cookie_hash: String,
     /// The invitee name from the file's first line `Name = X`.
     pub invitee: String,
+    /// A device has fetched it and can still finish joining.
+    pub started: bool,
 }
 
-/// Walk `confbase/invitations/` for 24-char-b64-named files and collect `Name =
-/// ` from each first line. Unreadable or malformed files are skipped silently.
+/// Collect `Name =` from the first line of every invitation that is not
+/// used up. Unreadable or malformed files are skipped silently.
 ///
 /// # Errors
 /// `Io` if the directory exists but readdir fails; ENOENT yields an empty Vec.
 pub fn dump_invitations(paths: &Paths) -> Result<Vec<InviteRow>, CmdError> {
     let dir = paths.invitations_dir();
 
-    let entries = match fs::read_dir(&dir) {
-        Ok(e) => e,
-        Err(e) if e.kind() == ErrorKind::NotFound => {
-            // Directory never created → no invites → not an error.
-            return Ok(Vec::new());
-        }
-        Err(e) => return Err(io_err(dir)(e)),
-    };
-
     let mut out = Vec::new();
-
-    for entry in entries {
-        // Per-entry readdir errors (rare, e.g. NFS) are skip, not fail.
-        let Ok(entry) = entry else { continue };
-        let name_os = entry.file_name();
-
-        // Filter to exactly 24 base64 chars. The daemon's invite lookup is
-        // exact-24; anything else is not an invitation cookie.
-        // OsStr::len() is bytes (Unix); non-ASCII bytes fail decode below.
-        if name_os.len() != SLUG_PART_LEN {
+    for invitation in invitations::list(&dir).map_err(io_err(&dir))? {
+        if invitation.state == State::Done {
             continue;
         }
-        // Non-UTF-8 can't be valid base64.
-        let Some(name) = name_os.to_str() else {
-            continue;
-        };
-        // Decode is only used as a validator; the bytes are unused.
-        let Some(decoded) = tinc_crypto::b64::decode(name) else {
-            continue;
-        };
-        // 24 b64 chars always decode to 18 bytes; assert to catch a future
-        // b64 change.
-        debug_assert_eq!(decoded.len(), 18);
-
-        // Read only the first line — the file body (host config blob)
+        // Read only the first line: the file body (host config blob)
         // may be long.
-        let path = entry.path();
-        let Ok(file) = fs::File::open(&path) else {
+        let Ok(file) = fs::File::open(&invitation.path) else {
             continue;
         };
         let mut rd = BufReader::new(file);
@@ -198,8 +167,9 @@ pub fn dump_invitations(paths: &Paths) -> Result<Vec<InviteRow>, CmdError> {
         }
 
         out.push(InviteRow {
-            cookie_hash: name.to_owned(),
+            cookie_hash: invitation.hash,
             invitee: invitee.to_owned(),
+            started: invitation.state == State::Started,
         });
     }
 

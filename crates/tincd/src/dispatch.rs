@@ -368,6 +368,8 @@ pub(crate) enum IdOk {
     Invitation {
         needs_write: bool,
         init: Vec<Output>,
+        /// The key the joiner's end of the SPTPS handshake has to prove.
+        joiner: [u8; PUBLIC_LEN],
     },
 }
 
@@ -406,7 +408,7 @@ pub(crate) fn handle_id(
 
     // Dispatch on name-token sigil. The three branches share nothing
     // after this point: control uses cookie + pid, invitation uses the
-    // daemon-wide invitation key + a throwaway pubkey from the joiner,
+    // daemon-wide invitation key + the joiner's connection key,
     // peer uses hosts/NAME + mykey.
     if let Some(cookie) = name_tok.strip_prefix(b"^") {
         // Control is local-only: reject `^` unless accepted on the
@@ -419,7 +421,7 @@ pub(crate) fn handle_id(
         }
         return id_control(conn, cookie, ctx);
     }
-    if let Some(throwaway_b64) = name_tok.strip_prefix(b"?") {
+    if let Some(joiner_b64) = name_tok.strip_prefix(b"?") {
         // Invitations are accept-side only; an outgoing ConnectTo peer
         // answering `?` is impersonating a joiner.
         if conn.role == Role::Initiator {
@@ -428,7 +430,7 @@ pub(crate) fn handle_id(
                 conn.hostname
             )));
         }
-        return id_invitation(conn, throwaway_b64, ctx, rng);
+        return id_invitation(conn, joiner_b64, ctx, rng);
     }
 
     id_peer(conn, name_tok, major, minor, ctx, rng)
@@ -607,11 +609,11 @@ fn id_control(
 
 /// The `?`-prefixed invitation branch. Separate function because it
 /// shares no state with the peer branch: it uses the daemon's
-/// *invitation* key (not `mykey`), the joiner's throwaway pubkey (not
+/// *invitation* key (not `mykey`), the joiner's connection key (not
 /// a hosts/ entry), and a different SPTPS label.
 fn id_invitation(
     conn: &mut Connection,
-    throwaway_b64: &[u8],
+    joiner_b64: &[u8],
     ctx: &IdCtx<'_>,
     rng: &mut impl rand_core::CryptoRng,
 ) -> Result<IdOk, DispatchError> {
@@ -622,9 +624,9 @@ fn id_invitation(
         )));
     };
 
-    // Decode the joiner's throwaway pubkey (not their node identity —
-    // that's the later type-1 record).
-    let throwaway: [u8; PUBLIC_LEN] = str::from_utf8(throwaway_b64)
+    // The joiner's connection key. A tincr joiner uses its node key, C
+    // tinc a throwaway one. Either way the node key is the type-1 record.
+    let joiner: [u8; PUBLIC_LEN] = str::from_utf8(joiner_b64)
         .ok()
         .and_then(tinc_crypto::b64::decode)
         .filter(|v| v.len() == PUBLIC_LEN)
@@ -657,7 +659,7 @@ fn id_invitation(
         Role::Responder,
         Framing::Stream,
         inv_key_clone,
-        throwaway,
+        joiner,
         // Invitations interoperate with C tinc by definition (the
         // invitee doesn't have a host file yet), so always the
         // default AEAD — which the bare-label `Into<SptpsLabel>` gives.
@@ -672,7 +674,11 @@ fn id_invitation(
     log::info!(target: "tincd::auth",
                "Starting invitation handshake with {}", conn.hostname);
 
-    Ok(IdOk::Invitation { needs_write, init })
+    Ok(IdOk::Invitation {
+        needs_write,
+        init,
+        joiner,
+    })
 }
 
 /// Load `hosts/NAME`, extract the pubkey + the per-host keys the ACK

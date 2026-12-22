@@ -220,8 +220,12 @@ impl Daemon {
         let (needs_write, init, is_invite) = match id_result {
             Ok(IdOk::Control { needs_write }) => return Some((DispatchResult::Ok, needs_write)),
             Ok(IdOk::Peer { needs_write, init }) => (needs_write, init, false),
-            Ok(IdOk::Invitation { needs_write, init }) => {
-                conn.invite = Some(InvitePhase::WaitingCookie);
+            Ok(IdOk::Invitation {
+                needs_write,
+                init,
+                joiner,
+            }) => {
+                conn.invite = Some(InvitePhase::WaitingCookie { joiner });
                 (needs_write, init, true)
             }
             Err(DispatchError::WrongPeer { actual }) => {

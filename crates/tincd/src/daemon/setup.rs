@@ -636,6 +636,16 @@ fn register_signals(
     Ok(())
 }
 
+/// `None` before the first `tinc invite`.
+fn load_invitation_key(confbase: &Path) -> Result<Option<SigningKey>, SetupError> {
+    let key = invitation_serve::read_invitation_key(confbase)
+        .map_err(|e| SetupError::Config(e.to_string()))?;
+    if key.is_some() {
+        log::info!(target: "tincd", "Invitation key loaded");
+    }
+    Ok(key)
+}
+
 /// Add the hard-coded multicast/broadcast subnets and any from
 /// `BroadcastSubnet=` config. Ownerless → `route_broadcast`. Without
 /// these, kernel multicast (mDNS, NDP, DHCP) read from TUN hit
@@ -934,14 +944,7 @@ impl Daemon {
         // whose ConnectTo was removed) only matters on SIGHUP-reload.
         let connect_to = parse_connect_to_from_config(&config, &name);
 
-        // invitation key
-        // `Ok(None)` if the file doesn't exist - not an error, just
-        // no invites issued yet. `Err` for corrupt PEM.
-        let invitation_key = invitation_serve::read_invitation_key(confbase)
-            .map_err(|e| SetupError::Config(format!("{e}")))?;
-        if invitation_key.is_some() {
-            log::info!(target: "tincd", "Invitation key loaded");
-        }
+        let invitation_key = load_invitation_key(confbase)?;
 
         let ondemand = settings
             .on_demand
@@ -1022,6 +1025,7 @@ impl Daemon {
             // first BecameReachable.
             device_enabled: false,
             invitation_key,
+            invitation_timer: None,
             // First SIGHUP compares against this. The delta to "end
             // of setup" is one event-loop turn (~ms).
             last_config_check: SystemTime::now(),
@@ -1053,6 +1057,7 @@ impl Daemon {
         // short-circuit so `Proxy = socks5 127.0.0.1 9050` works on
         // the very first dial without waiting one tick.
         daemon.request_proxy_resolve();
+        daemon.sweep_invitations();
 
         // Asleep from the start: `add_outgoing` below only registers.
         daemon.sleeper_start();

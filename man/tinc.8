@@ -258,6 +258,10 @@ format.
 reads
 .Pa invitations/
 and works without a running daemon.
+A line ends in
+.Dq started
+if a device has fetched the invitation but not finished joining.
+Only that device can still use it.
 .It Cm info Ar NODE | SUBNET | ADDRESS
 Show details about a node, or which node owns an address.
 .It Cm top

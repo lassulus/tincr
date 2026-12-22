@@ -58,7 +58,7 @@ fn sighup_subnet_changes_reach_peer() {
 
 /// Plant an invitation for bob on a running `alice` and return
 /// `(url, invitation_file)`.
-fn invite_bob(alice: &Node) -> (String, PathBuf) {
+pub(super) fn invite_bob(alice: &Node) -> (String, PathBuf) {
     let invitations = alice.confbase.join("invitations");
     fs::create_dir_all(&invitations).unwrap();
     let invitation_key = SigningKey::from_seed(&[0x11; 32]);
@@ -135,7 +135,6 @@ fn tinc_join_consumes_invitation() {
             .starts_with("Ed25519PublicKey = ")
     );
     assert!(!invitation_file.exists());
-    assert!(!invitation_file.with_extension("used").exists());
 
     let err = join(&url, &full(&paths_for("bob2"))).unwrap_err();
     assert_eq!(err.exit_status(), 3, "{err:?}");

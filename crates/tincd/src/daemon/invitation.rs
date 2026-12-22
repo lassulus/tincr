@@ -3,18 +3,18 @@
 
 #![forbid(unsafe_code)]
 
-use std::fs;
 use std::net::SocketAddr;
 use std::path::Path;
-use std::str;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
+use tinc_conf::invitations::{self, Claim};
 use tinc_crypto::invite::Headers;
+use tinc_crypto::sign::PUBLIC_LEN;
 use tinc_sptps::Output;
 
-use super::{ConnId, Daemon};
+use super::{ConnId, Daemon, TimerWhat};
 use crate::addrcache::AddressCache;
-use crate::invitation_serve::{self, InvitePhase, ServeError};
+use crate::invitation_serve::{self, Admit, InvitePhase, ServeError};
 use crate::keys;
 use crate::scriptworker::Job;
 
@@ -42,10 +42,17 @@ impl Daemon {
                 Output::Record { record_type, bytes } => (record_type, bytes),
             };
             let result = match (record_type, conn.invite.take()) {
-                (0, Some(InvitePhase::WaitingCookie)) => self.on_invitation_cookie(id, &bytes),
-                (1, Some(InvitePhase::WaitingPubkey { name, headers })) => {
-                    self.on_invitation_key(id, &name, headers, &bytes)
+                (0, Some(InvitePhase::WaitingCookie { joiner })) => {
+                    self.on_invitation_cookie(id, joiner, &bytes)
                 }
+                (
+                    1,
+                    Some(InvitePhase::WaitingPubkey {
+                        name,
+                        headers,
+                        claim,
+                    }),
+                ) => self.on_invitation_key(id, &name, headers, &claim, &bytes),
                 (rt, ph) => Err(ServeError::UnexpectedRecord(format!(
                     "type={rt} len={} phase={ph:?}",
                     bytes.len()
@@ -65,7 +72,12 @@ impl Daemon {
         needs_write
     }
 
-    fn on_invitation_cookie(&mut self, id: ConnId, cookie: &[u8]) -> Result<bool, ServeError> {
+    fn on_invitation_cookie(
+        &mut self,
+        id: ConnId,
+        joiner: [u8; PUBLIC_LEN],
+        cookie: &[u8],
+    ) -> Result<bool, ServeError> {
         let cookie = cookie
             .try_into()
             .map_err(|_| ServeError::UnexpectedRecord(format!("{}-byte cookie", cookie.len())))?;
@@ -78,17 +90,23 @@ impl Daemon {
             contents,
             name,
             headers,
-            used_path,
+            claim,
         } = invitation_serve::serve_cookie(
-            &self.confbase,
+            &self.confbase.join("invitations"),
             inv_key,
             cookie,
+            joiner,
             &self.name,
             self.settings.invitation_lifetime,
-            SystemTime::now(),
         )?;
+        // Before the config goes out: a joiner that has it takes a hang-up
+        // for a lost connection and tries again.
+        self.admit(&name, &headers, &claim, &joiner)?;
 
+        let now = self.timers.now();
         let conn = self.conn_mut(id);
+        // `PingTimeout` starts again: the joiner may be on a slow link.
+        conn.last_ping_time = now;
         conn.name.clone_from(&name);
         let mut nw = false;
         for chunk in invitation_serve::chunk_file(&contents, invitation_serve::CHUNK_SIZE) {
@@ -96,16 +114,23 @@ impl Daemon {
         }
         nw |= conn.send_sptps_record(1, &[]);
 
-        // Unlink before the type-1 reply arrives; the rename already
-        // enforced single-use.
-        if let Err(e) = fs::remove_file(&used_path) {
-            log::warn!(target: "tincd::auth",
-                        "Failed to unlink {}: {e}", used_path.display());
-        }
         log::info!(target: "tincd::auth",
                     "Invitation successfully sent to {name} ({})", conn.hostname);
-        conn.invite = Some(InvitePhase::WaitingPubkey { name, headers });
+        conn.invite = Some(InvitePhase::WaitingPubkey {
+            name,
+            headers,
+            claim,
+        });
         Ok(nw)
+    }
+
+    /// The key `name` has in our hosts/.
+    fn host_key(&self, name: &str) -> Option<[u8; PUBLIC_LEN]> {
+        if !self.hosts.exists(name) {
+            return None;
+        }
+        let cfg = keys::read_host_config(&self.hosts, name);
+        keys::read_ecdsa_public_key(&cfg, &self.hosts, name)
     }
 
     fn on_invitation_key(
@@ -113,24 +138,65 @@ impl Daemon {
         id: ConnId,
         name: &str,
         headers: Headers,
+        claim: &Claim,
         pubkey: &[u8],
     ) -> Result<bool, ServeError> {
+        let pubkey = invitation_serve::parse_pubkey(pubkey)?;
+        // Again: the invitation, the name or the key may have changed.
+        let admit = self.admit(name, &headers, claim, &pubkey)?;
+        if admit != Admit::Done {
+            self.register_invited(id, name, headers, &pubkey, &admit)?;
+            if let Err(e) = claim.finish(&pubkey) {
+                log::warn!(target: "tincd::auth", "Marking the invitation as used: {e}");
+            }
+        }
+
+        // Empty type-2 = ACK. The joiner closes after reading it, so
+        // stay open: it is still in outbuf.
+        let conn = self.conn_mut(id);
+        conn.invite = Some(InvitePhase::Done);
+        Ok(conn.send_sptps_record(2, &[]))
+    }
+
+    fn admit(
+        &self,
+        name: &str,
+        headers: &Headers,
+        claim: &Claim,
+        key: &[u8; PUBLIC_LEN],
+    ) -> Result<Admit, ServeError> {
+        let pinned = headers.replace.as_deref();
+        let admit =
+            invitation_serve::admit(claim, &self.hosts, name, pinned, self.host_key(name), key);
+        // Else the link would work again once the member in its way is removed.
+        if let Err(
+            ServeError::HostFileExists(_) | ServeError::KeyChanged(_) | ServeError::SameKey(_),
+        ) = admit
+            && let Err(e) = claim.abandon()
+        {
+            log::warn!(target: "tincd::auth", "Removing the invitation for {name}: {e}");
+        }
+        admit
+    }
+
+    fn register_invited(
+        &mut self,
+        id: ConnId,
+        name: &str,
+        headers: Headers,
+        pubkey: &[u8; PUBLIC_LEN],
+        admit: &Admit,
+    ) -> Result<(), ServeError> {
         let Headers { replace, env } = headers;
-        // finalize() checks for newlines.
-        let pubkey_b64 = str::from_utf8(pubkey).map_err(|_| ServeError::BadPubkey)?;
-        let cfg = keys::read_host_config(&self.hosts, name);
-        let current = keys::read_ecdsa_public_key(&cfg, &self.hosts, name);
-        let host_path = invitation_serve::finalize(
-            &self.hosts,
-            name,
-            pubkey_b64,
-            replace.as_deref(),
-            current.as_ref(),
-        )?;
+        let host_path = if *admit == Admit::New {
+            invitation_serve::write_key(&self.hosts, name, pubkey)?
+        } else {
+            self.hosts.file(name)
+        };
         let conn = self.conn(id);
         let conn_addr = conn.address;
         log::info!(target: "tincd::auth",
-                    "Key successfully received from {name} ({}), wrote {}",
+                    "Key successfully received from {name} ({}), it is in {}",
                     conn.hostname, host_path.display());
 
         // Our address cache is per Outgoing, not per node, but write the
@@ -161,12 +227,27 @@ impl Daemon {
         }
 
         self.run_invitation_accepted_script(name, &host_path, replace.as_deref(), env, conn_addr);
+        Ok(())
+    }
 
-        // Empty type-2 = ACK. The joiner closes after reading it, so
-        // stay open: it is still in outbuf.
-        let conn = self.conn_mut(id);
-        conn.invite = Some(InvitePhase::Done);
-        Ok(conn.send_sptps_record(2, &[]))
+    /// Delete expired invitations, now and when the next one expires. An
+    /// invitee that never came back would leave its config here for good.
+    pub(super) fn sweep_invitations(&mut self) {
+        // The timer does not count suspend, and `tinc invite` adds files.
+        const LONGEST: Duration = Duration::from_hours(24);
+        let dir = self.confbase.join("invitations");
+        let lifetime = self.settings.invitation_lifetime;
+        let next = match invitations::sweep(&dir, SystemTime::now(), lifetime) {
+            Ok(live) => live.next_expiry,
+            Err(e) => {
+                log::warn!(target: "tincd::auth", "Reading {}: {e}", dir.display());
+                None
+            }
+        };
+        self.invitation_timer = next.map(|left| {
+            let after = left.min(LONGEST) + Duration::from_secs(1);
+            self.timers.add_after(TimerWhat::Invitations, after)
+        });
     }
 
     fn run_invitation_accepted_script(

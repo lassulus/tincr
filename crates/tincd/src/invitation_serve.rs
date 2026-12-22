@@ -1,14 +1,12 @@
 //! Daemon-side invitation handler.
 //!
 //! Flow: SPTPS handshake (label `"tinc invitation"`, 15 bytes, NOT
-//! NUL-terminated) → type-0 cookie (18B) → atomic-rename to `.used`,
-//! check expiry, parse `Name =` → send file (type-0, 1024B chunks) +
-//! empty type-1 → receive type-1 pubkey → write `hosts/{name}` →
-//! send empty type-2 ack.
+//! NUL-terminated) → type-0 cookie (18B) → claim the invitation for the
+//! joiner's connection key, check expiry, parse `Name =` → send file
+//! (type-0, 1024B chunks) + empty type-1 → receive type-1 pubkey → write
+//! `hosts/{name}` → send empty type-2 ack.
 //!
-//! `serve_cookie`/`finalize` hoisted from `tinc-tools/src/cmd/
-//! join.rs::server_receive_cookie`; can't dep on tinc-tools (wrong
-//! direction). Factor trigger is a third crate — there isn't one.
+//! How an interrupted join goes on: [`tinc_conf::invitations`].
 
 #![forbid(unsafe_code)]
 
@@ -17,6 +15,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use tinc_conf::HostDirs;
+use tinc_conf::invitations::{self, Claim, State};
 
 use tinc_conf::read_pem;
 use tinc_crypto::b64;
@@ -26,7 +25,7 @@ use std::io;
 use std::io::ErrorKind;
 use std::os::unix::fs::OpenOptionsExt;
 use std::str;
-use tinc_crypto::sign::SigningKey;
+use tinc_crypto::sign::{PUBLIC_LEN, SigningKey};
 use tinc_proto::check_id;
 
 // expanded[64] || public[32]. Same as keys.rs::PRIVATE_BLOB_LEN (module-local there).
@@ -39,11 +38,12 @@ pub(crate) const CHUNK_SIZE: usize = 1024;
 /// Invitation handshake phase.
 #[derive(Debug)]
 pub(crate) enum InvitePhase {
-    WaitingCookie,
-    /// `c->status.invitation_used = true`.
+    /// `joiner` is the public key the connection authenticates.
+    WaitingCookie { joiner: [u8; PUBLIC_LEN] },
     WaitingPubkey {
         name: String,
         headers: Headers,
+        claim: Claim,
     },
     /// Post-ACK terminal state; any further record terminates the conn.
     Done,
@@ -53,9 +53,11 @@ pub(crate) enum InvitePhase {
 pub(crate) enum ServeError {
     #[error("unexpected record: {0}")]
     UnexpectedRecord(String),
-    /// Single-use: an already-used cookie shows up as ENOENT here too.
-    #[error("non-existing or already-used invitation")]
+    #[error("the invitation does not exist, was used up or belongs to another device")]
     NonExisting,
+    /// The joiner is no longer the member it became with this invitation.
+    #[error("the invitation was used, and the key it registered was removed or replaced since")]
+    Revoked,
     #[error("expired invitation")]
     Expired,
     /// First line isn't `Name = <valid-id>`, or name == myself.
@@ -72,6 +74,9 @@ pub(crate) enum ServeError {
         "key of {0} changed since the invitation was issued. The invitation is used up, issue a new one"
     )]
     KeyChanged(String),
+    /// The invitation is there to get rid of this key.
+    #[error("the new device of {0} still uses the key that was to be replaced")]
+    SameKey(String),
     #[error("I/O error on {}: {err}", path.display())]
     Io {
         path: PathBuf,
@@ -139,55 +144,30 @@ pub(crate) struct Served {
     pub contents: Vec<u8>,
     pub name: String,
     pub headers: Headers,
-    pub used_path: PathBuf,
+    pub claim: Claim,
 }
 
 /// Type-0 (cookie) handler.
 ///
 /// # Errors
-/// `NonExisting` (rename ENOENT; single use is enforced by the atomic rename),
-/// `Expired` (`.used` file kept as evidence), `BadInvitationFile` (rename
-/// already happened, not undone; C same).
+/// `NonExisting`, `Expired`, `BadInvitationFile` or `Io`.
 pub(crate) fn serve_cookie(
-    confbase: &Path,
+    dir: &Path,
     inv_key: &SigningKey,
     cookie: &[u8; COOKIE_LEN],
+    joiner: [u8; PUBLIC_LEN],
     myname: &str,
     invitation_lifetime: Duration,
-    now: SystemTime,
 ) -> Result<Served, ServeError> {
-    // :201-207
-    let filename = cookie_filename(cookie, inv_key.public_key());
-    let inv_dir = confbase.join("invitations");
-    let inv_path = inv_dir.join(&filename);
-    let used_path = inv_dir.join(format!("{filename}.used"));
-
-    // :216-223 atomic rename. Single-use: second join → ENOENT.
-    // Crash between rename and :305 unlink leaves .used as evidence
-    // (`tinc invite` expiry sweep skips it: 29 chars ≠ 24-char filter).
-    fs::rename(&inv_path, &used_path).map_err(|e| {
-        if e.kind() == ErrorKind::NotFound {
-            ServeError::NonExisting
-        } else {
-            ServeError::Io {
-                path: inv_path,
-                err: e,
-            }
-        }
-    })?;
-
-    // :226-237 stat + expiry check
-    let meta = fs::metadata(&used_path).map_err(io_err(&used_path))?;
-    let mtime = meta.modified().map_err(io_err(&used_path))?;
-    let deadline = now
-        .checked_sub(invitation_lifetime)
-        .unwrap_or(SystemTime::UNIX_EPOCH);
-    if mtime < deadline {
-        return Err(ServeError::Expired);
-    }
-
-    // :240-257
-    let raw = fs::read(&used_path).map_err(io_err(&used_path))?;
+    let hash = cookie_filename(cookie, inv_key.public_key());
+    let claim = Claim::take(dir, &hash, joiner)
+        .map_err(io_err(&dir.join(&hash)))?
+        .ok_or(ServeError::NonExisting)?;
+    let (_, path) = claim.current().ok_or(ServeError::NonExisting)?;
+    invitations::time_left(path, SystemTime::now(), invitation_lifetime)
+        .map_err(io_err(path))?
+        .ok_or(ServeError::Expired)?;
+    let raw = fs::read(path).map_err(io_err(path))?;
     let (headers, contents) = strip_headers(&raw);
     let first_line = contents
         .iter()
@@ -210,52 +190,85 @@ pub(crate) fn serve_cookie(
         contents: contents.to_vec(),
         name: invited_name,
         headers,
-        used_path,
+        claim,
     })
 }
 
-/// Type-1 handler: writes the host file at `write_path`. For a
-/// replace-invite, `replace` is the pinned old key and `current` is the
-/// key the daemon currently reads for `name`.
+/// The type-1 record. Both sides of the base64 are fixed, so nothing a
+/// joiner sends can add lines to its host file.
+pub(crate) fn parse_pubkey(record: &[u8]) -> Result<[u8; PUBLIC_LEN], ServeError> {
+    str::from_utf8(record)
+        .ok()
+        .and_then(b64::decode)
+        .and_then(|key| key.try_into().ok())
+        .ok_or(ServeError::BadPubkey)
+}
+
+/// Whether the device behind `claim` may become `name` with the node key
+/// `key`, and what is left to do for it. `current` is the key `name` has in
+/// our hosts/, `pinned` the one a replace-invite is for.
 ///
 /// # Errors
-/// `BadPubkey` on config injection, `HostFileExists` for a fresh invite
-/// of a known name, `KeyChanged` when the pin does not match.
-pub(crate) fn finalize(
+/// `NonExisting`, `Revoked`, `SameKey`, `KeyChanged` or `HostFileExists`.
+pub(crate) fn admit(
+    claim: &Claim,
     hosts: &HostDirs,
     name: &str,
-    pubkey_b64: &str,
-    replace: Option<&str>,
-    current: Option<&[u8; 32]>,
-) -> Result<PathBuf, ServeError> {
-    // Ed25519 pubkey: 32 bytes → exactly 43 chars of unpadded tinc-
-    // base64. `b64::decode` rejects anything outside the union
-    // alphabet (incl. '\n', '=', whitespace).
-    if pubkey_b64.len() != 43
-        || tinc_crypto::b64::decode(pubkey_b64)
-            .is_none_or(|d| d.len() != tinc_crypto::sign::PUBLIC_LEN)
-    {
-        return Err(ServeError::BadPubkey);
+    pinned: Option<&str>,
+    current: Option<[u8; PUBLIC_LEN]>,
+    key: &[u8; PUBLIC_LEN],
+) -> Result<Admit, ServeError> {
+    let (state, _) = claim.current().ok_or(ServeError::NonExisting)?;
+    let is_pinned = |k: &[u8; PUBLIC_LEN]| pinned.and_then(b64::decode).as_deref() == Some(k);
+    if is_pinned(key) {
+        return Err(ServeError::SameKey(name.to_owned()));
     }
+    // Anybody can send the key a member already has. Only its owner comes
+    // back to finish.
+    let registered = claim.belongs_to(key) && current == Some(*key);
+    match state {
+        State::Done if registered => Ok(Admit::Done),
+        // Removing a member also ends what its invitation is good for.
+        State::Done => Err(ServeError::Revoked),
+        _ if registered => Ok(Admit::Registered),
+        _ if pinned.is_some() && !current.as_ref().is_some_and(is_pinned) => {
+            Err(ServeError::KeyChanged(name.to_owned()))
+        }
+        _ if pinned.is_none() && hosts.exists(name) => {
+            Err(ServeError::HostFileExists(hosts.file(name)))
+        }
+        _ => Ok(Admit::New),
+    }
+}
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Admit {
+    New,
+    /// We stopped after writing the host file last time.
+    Registered,
+    /// It only missed the confirmation.
+    Done,
+}
+
+/// Writes the host file of a new node, or its new key into the one it has.
+///
+/// # Errors
+/// `Io`
+pub(crate) fn write_key(
+    hosts: &HostDirs,
+    name: &str,
+    key: &[u8; PUBLIC_LEN],
+) -> Result<PathBuf, ServeError> {
     if let Some(o) = hosts.overlay() {
         fs::create_dir_all(o).map_err(io_err(o))?;
     }
+    let old = if hosts.exists(name) {
+        fs::read_to_string(hosts.file(name)).map_err(io_err(&hosts.file(name)))?
+    } else {
+        String::new()
+    };
     let host_path = hosts.write_path(name);
-    if let Some(pinned) = replace {
-        if current.is_none() || b64::decode(pinned).as_deref() != current.map(<[u8; 32]>::as_slice)
-        {
-            return Err(ServeError::KeyChanged(name.to_owned()));
-        }
-        let old = fs::read_to_string(hosts.file(name)).map_err(io_err(&hosts.file(name)))?;
-        write_host_file(&host_path, &replace_key(&old, pubkey_b64))?;
-        return Ok(host_path);
-    }
-    if hosts.exists(name) {
-        return Err(ServeError::HostFileExists(hosts.file(name)));
-    }
-
-    write_host_file(&host_path, &format!("Ed25519PublicKey = {pubkey_b64}\n"))?;
+    write_host_file(&host_path, &replace_key(&old, &b64::encode(key)))?;
     Ok(host_path)
 }
 
@@ -335,282 +348,164 @@ mod tests {
         SigningKey::from_seed(&[7u8; 32])
     }
 
-    fn setup_invitation(tag: &str, inv_key: &SigningKey, body: &str) -> (TmpDir, [u8; COOKIE_LEN]) {
+    fn setup_invitation(tag: &str, body: &str) -> TmpDir {
         let tmp = TmpDir::new(tag);
-        let inv_dir = tmp.path().join("invitations");
-        fs::create_dir_all(&inv_dir).unwrap();
-        let cookie = [0x42u8; COOKIE_LEN];
-        let filename = cookie_filename(&cookie, inv_key.public_key());
-        fs::write(inv_dir.join(&filename), body).unwrap();
-        (tmp, cookie)
+        let dir = tmp.path().join("invitations");
+        fs::create_dir_all(&dir).unwrap();
+        let hash = cookie_filename(&[0x42; COOKIE_LEN], test_key().public_key());
+        fs::write(dir.join(hash), body).unwrap();
+        tmp
     }
 
     const WEEK: Duration = Duration::from_hours(168);
+    const JOINER: [u8; PUBLIC_LEN] = [0x11; PUBLIC_LEN];
 
-    // serve_cookie.
-
-    #[test]
-    fn serve_cookie_roundtrip() {
-        let key = test_key();
-        let body = "Name = bob\nAddress = 192.0.2.1\n";
-        let (tmp, cookie) = setup_invitation("roundtrip", &key, body);
-
-        let Served {
-            contents,
-            name,
-            headers,
-            used_path,
-        } = serve_cookie(tmp.path(), &key, &cookie, "alice", WEEK, SystemTime::now()).unwrap();
-
-        assert_eq!(contents, body.as_bytes());
-        assert_eq!(name, "bob");
-        assert_eq!(headers, Headers::default());
-
-        assert!(used_path.exists(), ".used file should exist");
-        assert!(
-            used_path.extension().is_some_and(|e| e == "used"),
-            ".used path should end in .used"
-        );
-        let inv_dir = tmp.path().join("invitations");
-        let filename = cookie_filename(&cookie, key.public_key());
-        assert!(
-            !inv_dir.join(&filename).exists(),
-            "original invitation file should be renamed away"
-        );
-    }
-
-    #[test]
-    fn serve_cookie_nonexisting() {
-        let key = test_key();
-        let tmp = TmpDir::new("nonexisting");
-        fs::create_dir_all(tmp.path().join("invitations")).unwrap();
-        let cookie = [0x99u8; COOKIE_LEN];
-
-        let err =
-            serve_cookie(tmp.path(), &key, &cookie, "alice", WEEK, SystemTime::now()).unwrap_err();
-        assert!(matches!(err, ServeError::NonExisting));
-    }
-
-    /// Single-use: rename IS the check (atomic, no TOCTOU).
-    #[test]
-    fn serve_cookie_single_use() {
-        let key = test_key();
-        let (tmp, cookie) = setup_invitation("single-use", &key, "Name = bob\n");
-
-        let name = serve_cookie(tmp.path(), &key, &cookie, "alice", WEEK, SystemTime::now())
-            .unwrap()
-            .name;
-        assert_eq!(name, "bob");
-
-        // Second call: original gone → ENOENT → NonExisting.
-        let err =
-            serve_cookie(tmp.path(), &key, &cookie, "alice", WEEK, SystemTime::now()).unwrap_err();
-        assert!(matches!(err, ServeError::NonExisting));
-    }
-
-    /// Expiry: parameterize `now` into the future (no mtime mutation).
-    #[test]
-    fn serve_cookie_expired() {
-        let key = test_key();
-        let (tmp, cookie) = setup_invitation("expired", &key, "Name = bob\n");
-
-        let far_future = SystemTime::now() + WEEK + Duration::from_hours(24);
-
-        let err = serve_cookie(tmp.path(), &key, &cookie, "alice", WEEK, far_future).unwrap_err();
-        assert!(matches!(err, ServeError::Expired));
-
-        // .used left in place (evidence; C same)
-        let inv_dir = tmp.path().join("invitations");
-        let filename = cookie_filename(&cookie, key.public_key());
-        assert!(inv_dir.join(format!("{filename}.used")).exists());
-    }
-
-    /// .used exists (rename before parse; C doesn't undo).
-    #[test]
-    fn serve_cookie_bad_first_line() {
-        let key = test_key();
-        let (tmp, cookie) = setup_invitation("bad-first", &key, "Port = 655\nName = bob\n");
-
-        let err =
-            serve_cookie(tmp.path(), &key, &cookie, "alice", WEEK, SystemTime::now()).unwrap_err();
-        assert!(matches!(err, ServeError::BadInvitationFile(_)));
-
-        let inv_dir = tmp.path().join("invitations");
-        let filename = cookie_filename(&cookie, key.public_key());
-        assert!(inv_dir.join(format!("{filename}.used")).exists());
-    }
-
-    /// C :277: `!strcmp(name, myself->name)`.
-    #[test]
-    fn serve_cookie_self_invite_rejected() {
-        let key = test_key();
-        let (tmp, cookie) = setup_invitation("self-invite", &key, "Name = alice\n");
-
-        let err =
-            serve_cookie(tmp.path(), &key, &cookie, "alice", WEEK, SystemTime::now()).unwrap_err();
-        assert!(matches!(err, ServeError::BadInvitationFile(_)));
-    }
-
-    /// `check_id` path-traversal defense.
-    #[test]
-    fn serve_cookie_bad_name_chars() {
-        let key = test_key();
-        let (tmp, cookie) = setup_invitation("bad-name", &key, "Name = ../etc/passwd\n");
-
-        let err =
-            serve_cookie(tmp.path(), &key, &cookie, "alice", WEEK, SystemTime::now()).unwrap_err();
-        assert!(matches!(err, ServeError::BadInvitationFile(_)));
-    }
-
-    // finalize.
-
-    /// Valid 43-char tinc-base64 of a 32-byte pubkey.
-    fn valid_pubkey_b64() -> String {
-        let pk = [0x11u8; 32];
-        let s = tinc_crypto::b64::encode(&pk);
-        assert_eq!(s.len(), 43);
-        s
-    }
-
-    #[test]
-    fn finalize_writes_host_file() {
-        let tmp = TmpDir::new("fin-write");
-        fs::create_dir_all(tmp.path().join("hosts")).unwrap();
-
-        let pk = valid_pubkey_b64();
-        let path = finalize(&HostDirs::new(tmp.path(), None), "bob", &pk, None, None).unwrap();
-
-        assert_eq!(path, tmp.path().join("hosts").join("bob"));
-        let written = fs::read_to_string(&path).unwrap();
-        assert_eq!(written, format!("Ed25519PublicKey = {pk}\n"));
-    }
-
-    /// Config injection: newline → two config lines.
-    #[test]
-    fn finalize_rejects_newline() {
-        let tmp = TmpDir::new("fin-newline");
-        fs::create_dir_all(tmp.path().join("hosts")).unwrap();
-
-        let err = finalize(
-            &HostDirs::new(tmp.path(), None),
-            "bob",
-            "evil\nPort = 0",
-            None,
-            None,
-        )
-        .unwrap_err();
-        assert!(matches!(err, ServeError::BadPubkey));
-        assert!(!tmp.path().join("hosts").join("bob").exists());
-    }
-
-    #[test]
-    fn finalize_rejects_bad_pubkey_shapes() {
-        let tmp = TmpDir::new("fin-shape");
-        fs::create_dir_all(tmp.path().join("hosts")).unwrap();
-
-        let good = valid_pubkey_b64();
-        let too_long = format!("{good}A");
-        // 43 chars but '=' is not in the union alphabet.
-        let bad_charset = format!("{}=", &good[..42]);
-
-        for bad in [&good[..42], too_long.as_str(), bad_charset.as_str()] {
-            let err =
-                finalize(&HostDirs::new(tmp.path(), None), "bob", bad, None, None).unwrap_err();
-            assert!(matches!(err, ServeError::BadPubkey), "{bad:?}: {err:?}");
-            assert!(!tmp.path().join("hosts").join("bob").exists());
-        }
-
-        finalize(&HostDirs::new(tmp.path(), None), "bob", &good, None, None).unwrap();
-    }
-
-    #[test]
-    fn finalize_rejects_existing() {
-        let tmp = TmpDir::new("fin-exists");
-        fs::create_dir_all(tmp.path().join("hosts")).unwrap();
-        let host = tmp.path().join("hosts").join("bob");
-        fs::write(&host, "Ed25519PublicKey = original\n").unwrap();
-
-        let err = finalize(
-            &HostDirs::new(tmp.path(), None),
-            "bob",
-            &valid_pubkey_b64(),
-            None,
-            None,
-        )
-        .unwrap_err();
-        assert!(matches!(err, ServeError::HostFileExists(_)));
-        let after = fs::read_to_string(&host).unwrap();
-        assert_eq!(after, "Ed25519PublicKey = original\n");
+    fn serve(tmp: &TmpDir, joiner: [u8; PUBLIC_LEN]) -> Result<Served, ServeError> {
+        let dir = tmp.path().join("invitations");
+        let cookie = [0x42; COOKIE_LEN];
+        serve_cookie(&dir, &test_key(), &cookie, joiner, "alice", WEEK)
     }
 
     /// Headers are parsed off and never reach the invitee.
     #[test]
     fn serve_cookie_strips_headers() {
-        let key = test_key();
         let body = "#replace abc\n#env KARTEI_NS=mic92\nName = bob\nConnectTo = alice\n";
-        let (tmp, cookie) = setup_invitation("replace", &key, body);
-        let s = serve_cookie(tmp.path(), &key, &cookie, "alice", WEEK, SystemTime::now()).unwrap();
+        let tmp = setup_invitation("replace", body);
+        let s = serve(&tmp, JOINER).unwrap();
         assert_eq!(s.contents, b"Name = bob\nConnectTo = alice\n");
         assert_eq!(s.name, "bob");
         assert_eq!(s.headers.replace.as_deref(), Some("abc"));
         assert_eq!(s.headers.env, [("KARTEI_NS".into(), "mic92".into())]);
     }
 
-    /// Replace keeps everything but the key lines and writes to the
-    /// overlay. It only does so while the pinned key is still current.
     #[test]
-    fn finalize_replace() {
+    fn serve_cookie_expired() {
+        let tmp = setup_invitation("expired", "Name = bob\n");
+        let dir = tmp.path().join("invitations");
+        let old = SystemTime::now() - WEEK - Duration::from_secs(1);
+        let file = fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
+        File::options()
+            .write(true)
+            .open(file)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        // Claiming it does not renew it.
+        for _ in 0..2 {
+            let err = serve(&tmp, JOINER).unwrap_err();
+            assert!(matches!(err, ServeError::Expired), "{err:?}");
+        }
+    }
+
+    /// `Name` has to come first, be a valid node name (it becomes a path)
+    /// and not ours.
+    #[test]
+    fn serve_cookie_bad_name() {
+        for body in [
+            "Port = 655\nName = bob\n",
+            "Name = alice\n",
+            "Name = ../etc/passwd\n",
+        ] {
+            let tmp = setup_invitation("bad-name", body);
+            let err = serve(&tmp, JOINER).unwrap_err();
+            assert!(matches!(err, ServeError::BadInvitationFile(_)), "{body}");
+        }
+    }
+
+    // finalize.
+
+    /// Not a key: refused before anything is written. A newline would add
+    /// a second config line.
+    #[test]
+    fn pubkey_shapes() {
+        let good = b64::encode(&JOINER);
+        assert_eq!(parse_pubkey(good.as_bytes()).unwrap(), JOINER);
+        let long = format!("{good}A");
+        let pad = format!("{}=", &good[..42]);
+        let newline = format!("{good}\nPort = 0");
+        for bad in [&good[..42], &long, &pad, &newline] {
+            let err = parse_pubkey(bad.as_bytes()).unwrap_err();
+            assert!(matches!(err, ServeError::BadPubkey), "{bad:?}: {err:?}");
+        }
+    }
+
+    /// Replace keeps everything but the key lines and writes to the
+    /// overlay, a read-only `hosts/` is never touched.
+    #[test]
+    fn write_key_replaces_only_the_key() {
         let tmp = TmpDir::new("fin-replace");
         let overlay = tmp.path().join("ov");
         fs::create_dir_all(tmp.path().join("hosts")).unwrap();
         let dirs = HostDirs::new(tmp.path(), Some(overlay.clone()));
-        let old = [1u8; 32];
-        let pin = b64::encode(&old);
-        fs::write(
-            tmp.path().join("hosts/bob"),
-            format!(
-                "# Bob <bob@example.org>\nSubnet = 10.0.0.7\nEd25519PublicKeyFile = x\n\
-                 ed25519publickey = {pin}\n-----BEGIN ED25519 PUBLIC KEY-----\nabc\n\
-                 -----END ED25519 PUBLIC KEY-----\nPort = 655\n"
-            ),
-        )
-        .unwrap();
-        let new = valid_pubkey_b64();
+        let old = "# Bob <bob@example.org>\nSubnet = 10.0.0.7\nEd25519PublicKeyFile = x\n\
+                   ed25519publickey = abc\n-----BEGIN ED25519 PUBLIC KEY-----\nabc\n\
+                   -----END ED25519 PUBLIC KEY-----\nPort = 655\n";
+        fs::write(tmp.path().join("hosts/bob"), old).unwrap();
 
-        let err = finalize(&dirs, "bob", &new, Some(&pin), Some(&[2u8; 32])).unwrap_err();
-        assert!(matches!(err, ServeError::KeyChanged(_)));
-        let err = finalize(&dirs, "bob", &new, Some(&pin), None).unwrap_err();
-        assert!(matches!(err, ServeError::KeyChanged(_)));
-        assert!(!overlay.join("bob").exists());
-
-        let path = finalize(&dirs, "bob", &new, Some(&pin), Some(&old)).unwrap();
+        let path = write_key(&dirs, "bob", &JOINER).unwrap();
         assert_eq!(path, overlay.join("bob"));
+        let new = b64::encode(&JOINER);
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
             format!(
                 "# Bob <bob@example.org>\nSubnet = 10.0.0.7\nPort = 655\nEd25519PublicKey = {new}\n"
             )
         );
+        assert_eq!(
+            fs::read_to_string(tmp.path().join("hosts/bob")).unwrap(),
+            old
+        );
     }
 
-    /// With an overlay, invited hosts land there and a read-only `hosts/`
-    /// is never touched. A node already in `hosts/` still blocks.
+    /// Who may register which key. The rows are pinned key, current key of
+    /// bob, key sent. The device connected with key 1.
     #[test]
-    fn finalize_writes_overlay() {
-        let tmp = TmpDir::new("fin-overlay");
-        let overlay = tmp.path().join("hosts.local");
+    fn admit_rules() {
+        let tmp = setup_invitation("admit", "Name = bob\n");
         fs::create_dir_all(tmp.path().join("hosts")).unwrap();
-        fs::create_dir_all(&overlay).unwrap();
-        let dirs = HostDirs::new(tmp.path(), Some(overlay.clone()));
+        let hosts = HostDirs::new(tmp.path(), None);
+        let claim = serve(&tmp, [1; PUBLIC_LEN]).unwrap().claim;
+        let key = |k: u8| [k; PUBLIC_LEN];
+        let ask = |pinned: Option<u8>, current: Option<u8>, sent: u8| {
+            let bob = tmp.path().join("hosts/bob");
+            match current {
+                Some(_) => fs::write(bob, "").unwrap(),
+                None => drop(fs::remove_file(bob)),
+            }
+            let pinned = pinned.map(|p| b64::encode(&key(p)));
+            let current = current.map(key);
+            admit(
+                &claim,
+                &hosts,
+                "bob",
+                pinned.as_deref(),
+                current,
+                &key(sent),
+            )
+        };
+        assert_eq!(ask(None, None, 1).unwrap(), Admit::New);
+        assert_eq!(ask(None, None, 2).unwrap(), Admit::New);
+        assert_eq!(ask(None, Some(1), 1).unwrap(), Admit::Registered);
+        assert_eq!(ask(Some(3), Some(3), 1).unwrap(), Admit::New);
+        assert_eq!(ask(Some(3), Some(1), 1).unwrap(), Admit::Registered);
+        // Taken by another key, also if the device just sends that key.
+        for sent in [1, 2] {
+            let err = ask(None, Some(2), sent).unwrap_err();
+            assert!(matches!(err, ServeError::HostFileExists(_)));
+            let err = ask(Some(3), Some(2), sent).unwrap_err();
+            assert!(matches!(err, ServeError::KeyChanged(_)));
+        }
+        let err = ask(Some(3), None, 1).unwrap_err();
+        assert!(matches!(err, ServeError::KeyChanged(_)));
+        let err = ask(Some(1), Some(1), 1).unwrap_err();
+        assert!(matches!(err, ServeError::SameKey(_)));
 
-        let path = finalize(&dirs, "bob", &valid_pubkey_b64(), None, None).unwrap();
-        assert_eq!(path, overlay.join("bob"));
-        assert!(!tmp.path().join("hosts/bob").exists());
-
-        fs::write(tmp.path().join("hosts/carol"), "").unwrap();
-        let err = finalize(&dirs, "carol", &valid_pubkey_b64(), None, None).unwrap_err();
-        assert!(matches!(err, ServeError::HostFileExists(_)));
-        assert!(!overlay.join("carol").exists());
+        claim.finish(&key(1)).unwrap();
+        assert_eq!(ask(Some(3), Some(1), 1).unwrap(), Admit::Done);
+        for current in [None, Some(2)] {
+            let err = ask(None, current, 1).unwrap_err();
+            assert!(matches!(err, ServeError::Revoked));
+        }
     }
 
     // chunk_file.

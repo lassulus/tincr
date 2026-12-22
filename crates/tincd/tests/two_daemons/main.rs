@@ -12,6 +12,7 @@ mod basic;
 mod data_path;
 mod dns;
 mod doorbell;
+mod invitation;
 mod proxy;
 mod purge;
 mod reconnect;

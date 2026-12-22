@@ -163,6 +163,8 @@ pub enum TimerWhat {
     Doorbell,
     /// `OnDemand`: whatever the sleeper's state waits for.
     Sleeper,
+    /// The next invitation expires.
+    Invitations,
 }
 
 impl TimerWhat {
@@ -181,6 +183,7 @@ impl TimerWhat {
             | Self::Punch(_)
             | Self::PunchRedial(_)
             | Self::OnDemandIdle
+            | Self::Invitations
             // Never armed asleep: an `OnDemand` node holds no doorbells.
             | Self::Doorbell => false,
         }
@@ -529,6 +532,8 @@ pub struct Daemon {
     /// exist) - the `?` greeting is then rejected at `id_h`.
     /// Re-loaded on SIGHUP.
     pub(crate) invitation_key: Option<SigningKey>,
+    /// Armed while there are invitations.
+    invitation_timer: Option<TimerHandle>,
 
     /// mtime threshold for `conns_to_terminate`. Initialized to
     /// daemon-start time; first SIGHUP compares against start.
@@ -810,6 +815,7 @@ impl Daemon {
                     TimerWhat::OnDemandHold => self.ondemand_flush(),
                     TimerWhat::Doorbell => self.doorbell_tick(),
                     TimerWhat::Sleeper => self.sleeper_step(Event::Timer),
+                    TimerWhat::Invitations => self.sweep_invitations(),
                 }
             }
 

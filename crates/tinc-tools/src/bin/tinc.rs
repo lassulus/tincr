@@ -689,7 +689,8 @@ fn cmd_dump(paths: &Paths, _: &Globals, args: &[String]) -> Result<(), CmdError>
             eprintln!("No outstanding invitations.");
         } else {
             for r in rows {
-                println!("{} {}", r.cookie_hash, r.invitee);
+                let started = if r.started { " started" } else { "" };
+                println!("{} {}{started}", r.cookie_hash, r.invitee);
             }
         }
         return Ok(());
