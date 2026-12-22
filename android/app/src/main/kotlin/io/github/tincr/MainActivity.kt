@@ -143,6 +143,15 @@ class MainActivity : ComponentActivity() {
         val camera = rememberLauncherForActivityResult(RequestPermission()) { granted ->
             if (granted) scanning = true else cameraDenied = true
         }
+        // Asked once it is clear what for. After a "no" Android gives a rationale.
+        val notify = rememberLauncherForActivityResult(RequestPermission()) {}
+        LaunchedEffect(link) {
+            if (link == Link.Connected && Build.VERSION.SDK_INT >= 33 &&
+                !shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)
+            ) {
+                notify.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
         // Every request makes tincd run, so ask only while someone looks
         // and the answer can change.
         LaunchedEffect(status.phase, shown, config) {

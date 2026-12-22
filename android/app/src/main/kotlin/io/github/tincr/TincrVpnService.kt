@@ -198,6 +198,7 @@ class TincrVpnService : VpnService() {
                 val up = action.phase == VpnCore.Phase.ON || action.phase == VpnCore.Phase.ASLEEP
                 val lockdown = up && Build.VERSION.SDK_INT >= 29 && isLockdownEnabled
                 published.value = VpnStatus(action.phase, action.error, lockdown)
+                if (up) getSystemService(NotificationManager::class.java).notify(1, notification())
             }
             Action.Finish -> {
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -368,9 +369,27 @@ class TincrVpnService : VpnService() {
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL, "VPN", NotificationManager.IMPORTANCE_LOW)
         )
+        val open = PendingIntent.getActivity(
+            this, 2, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
+        )
+        val stop = PendingIntent.getService(
+            this, 3, Intent(this, TincrVpnService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE,
+        )
         return Notification.Builder(this, CHANNEL)
-            .setContentTitle("tincr")
-            .setSmallIcon(android.R.drawable.ic_lock_lock)
+            .setContentTitle(NetworkConfig.load(dir).network ?: "tincr")
+            .setContentText(
+                when (status.value.phase) {
+                    VpnCore.Phase.ON -> "The VPN is on"
+                    VpnCore.Phase.ASLEEP -> "Ready, saving battery"
+                    else -> "Starting…"
+                },
+            )
+            .setSmallIcon(R.drawable.ic_mesh)
+            .setColor(getColor(R.color.icon_background))
+            .setContentIntent(open)
+            .addAction(Notification.Action.Builder(null, "Turn off", stop).build())
+            .setOngoing(true)
+            .setShowWhen(false)
             .build()
     }
 }
