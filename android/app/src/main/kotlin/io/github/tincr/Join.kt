@@ -9,7 +9,6 @@ import java.net.InetAddress
 object Join {
     private val LINK = Regex("""(\[[^\s\]]+]|[^\s/:\[\]<>()"']+)(:\d+)?/[0-9A-Za-z_-]{48}(?![0-9A-Za-z_-])""")
     private const val DEVICE = "DeviceType = fd\nDevice = @tincr-tun\n"
-    private val LITERAL = Regex("""\d{1,3}(\.\d{1,3}){3}|[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*""")
 
     // `HOST[:PORT]/SLUG` out of a link or a whole message.
     fun parseLink(s: String): String? = LINK.find(s)?.value
@@ -43,7 +42,7 @@ object Join {
                 chunk == 0 && k == "connectto" && inviter == null -> inviter = v
                 chunk == 0 && k == "bundleurl" -> bundle = v
                 chunk == 0 && k == "ifconfig" ->
-                    cidr(v)?.takeUnless { literal(it.address)!!.isAnyLocalAddress }?.let(addrs::add)
+                    cidr(v)?.takeUnless { ipLiteral(it.address)!!.isAnyLocalAddress }?.let(addrs::add)
                 chunk == 0 && k == "route" -> cidr(v.substringBefore(' '))?.let { routes.add(subnet(it)) }
                 chunk > 0 && k == "address" -> peerAddrs.add(v.substringBefore(' '))
             }
@@ -55,7 +54,7 @@ object Join {
             )
         }
         for (a in peerAddrs) {
-            val ip = literal(a) ?: continue
+            val ip = ipLiteral(a) ?: continue
             val hit = (routes + addrs.map { subnet(it) }).firstOrNull { subnet(CidrAddr(ip.hostAddress!!, it.prefix)) == it }
             if (hit != null) {
                 throw JoinError(JoinError.UNUSABLE, "Peer address $a lies inside routed ${hit.address}/${hit.prefix}.")
@@ -74,14 +73,10 @@ object Join {
     private fun cidr(s: String): CidrAddr? {
         val address = s.substringBefore('/')
         val prefix = s.substringAfter('/', "").toIntOrNull() ?: return null
-        val ip = literal(address) ?: return null
+        val ip = ipLiteral(address) ?: return null
         if (ip.isLoopbackAddress || prefix !in 0..ip.address.size * 8) return null
         return CidrAddr(address, prefix)
     }
-
-    // Only IP literals. Hostnames are not resolved here.
-    private fun literal(s: String): InetAddress? =
-        if (LITERAL.matches(s)) runCatching { InetAddress.getByName(s) }.getOrNull() else null
 
     private fun subnet(c: CidrAddr): CidrAddr {
         val b = InetAddress.getByName(c.address).address

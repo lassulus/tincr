@@ -2,6 +2,14 @@ package io.github.tincr
 
 import android.content.Context
 import java.io.File
+import java.net.InetAddress
+
+private const val OCTET = """(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)"""
+private val LITERAL = Regex("""$OCTET(\.$OCTET){3}|[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*""")
+
+// Null for anything else, names are never looked up.
+fun ipLiteral(s: String): InetAddress? =
+    if (LITERAL.matches(s)) runCatching { InetAddress.getByName(s) }.getOrNull() else null
 
 val Context.networkDir: File
     get() = File(filesDir, "networks/default")
@@ -22,8 +30,7 @@ data class NetworkConfig(
     // See HostsBundle.
     val bundleUrl: String? = null,
 ) {
-    val name: String?
-        get() = TincConf.name(dir)
+    val name: String? by lazy { TincConf.name(dir) }
     val hosts: List<String>
         get() = File(dir, "hosts").list()?.sorted().orEmpty()
 

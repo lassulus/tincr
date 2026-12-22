@@ -13,6 +13,7 @@ class TincCtl(private val dir: File) {
         const val REQ_STOP = 0
         const val REQ_RELOAD = 1
         const val REQ_DUMP_NODES = 3
+        const val REQ_DUMP_SUBNETS = 5
         const val REQ_RETRY = 10
         const val REQ_DNS_FORWARD = 17
         const val REQ_KEEPALIVE = 18
@@ -36,6 +37,12 @@ class TincCtl(private val dir: File) {
         .mapNotNull { it.split(' ') }
         .filter { it.size > 12 }
         .associate { it[2] to ((it[12].toIntOrNull(16) ?: 0) and 0x10 != 0) }
+
+    // Node name -> the subnets it announces, from `dump subnets`.
+    fun subnets(): Map<String, List<String>> = converse(REQ_DUMP_SUBNETS).orEmpty()
+        .map { it.split(' ') }
+        .filter { it.size > 3 }
+        .groupBy({ it[3] }, { it[2] })
 
     // Lines up to and including the `18 <req> ...` terminator.
     private fun converse(req: Int, vararg args: String): List<String>? {

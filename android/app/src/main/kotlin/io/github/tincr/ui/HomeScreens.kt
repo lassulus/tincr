@@ -1,5 +1,7 @@
 package io.github.tincr.ui
 
+import android.os.Build
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -37,11 +39,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -202,15 +207,25 @@ private fun DevicesTab(state: HomeState, onVpnSettings: () -> Unit) {
         item {
             Title("Devices", Modifier.padding(top = 24.dp, bottom = 10.dp))
             state.notice?.let { NoticeBanner(it, onVpnSettings) }
+            if (state.devices.any { it.address != null }) {
+                Muted("Tap a device to copy its address.", Modifier.padding(top = 8.dp), TextAlign.Start)
+            }
         }
-        items(state.devices) { DeviceRow(it) }
+        items(state.devices, { it.name }) { DeviceRow(it) }
         item { Spacer(Modifier.height(14.dp)) }
     }
 }
 
 @Composable
 private fun DeviceRow(d: Device) {
-    Card {
+    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    val copy = { address: String ->
+        clipboard.setText(AnnotatedString(address))
+        // Newer versions show it themselves.
+        if (Build.VERSION.SDK_INT < 33) Toast.makeText(context, "$address copied", Toast.LENGTH_SHORT).show()
+    }
+    Card(d.address?.let { { copy(it) } }) {
         Box(
             Modifier.size(44.dp).clip(CircleShape).background(palette.blueSoft),
             contentAlignment = Alignment.Center,
@@ -218,9 +233,10 @@ private fun DeviceRow(d: Device) {
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Text(d.name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-            if (d.self) Text("This device", fontSize = 14.sp, color = palette.muted)
+            val second = listOfNotNull("This device".takeIf { d.self }, d.address).joinToString(" · ")
+            if (second.isNotEmpty()) Text(second, fontSize = 14.sp, lineHeight = 20.sp, color = palette.muted)
         }
-        Pill(d.online)
+        d.online?.let { Pill(it) }
     }
 }
 

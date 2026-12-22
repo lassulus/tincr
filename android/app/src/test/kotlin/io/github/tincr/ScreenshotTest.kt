@@ -45,10 +45,10 @@ class ScreenshotTest {
         network = "Family network",
         link = Link.Connected,
         devices = listOf(
-            Device("Jörg’s server", online = true),
-            Device("Mama’s phone", online = true, self = true),
-            Device("Papa’s laptop", online = false),
-            Device("Living room TV", online = true),
+            Device("Jörg’s server", "10.20.0.1", online = true),
+            Device("Mama’s phone", "10.20.0.7", online = true, self = true),
+            Device("Papa’s laptop", "10.20.0.9", online = false),
+            Device("Living room TV", null, online = true),
         ),
     )
 
@@ -88,7 +88,7 @@ class ScreenshotTest {
     @Test fun homeOff() = shot("2_home_off") { main(family.copy(link = Link.Off), Tab.Home) }
     @Test fun homeConnecting() = shot("2_home_connecting") { main(family.copy(link = Link.Connecting), Tab.Home) }
     @Test fun homeSleeping() = shot("2_home_sleeping") {
-        main(family.copy(link = Link.Sleeping, devices = family.devices.map { it.copy(online = false) }), Tab.Home)
+        main(family.copy(link = Link.Sleeping, devices = family.devices.map { it.copy(online = null) }), Tab.Home)
     }
     @Test fun devices() = shot("3_devices") { main(family, Tab.Devices) }
     @Test fun devicesNoInternet() =

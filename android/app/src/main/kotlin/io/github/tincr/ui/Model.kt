@@ -68,7 +68,9 @@ class JoinError(val text: String, val details: String) : Exception(text) {
 
 data class Device(
     val name: String,
-    val online: Boolean,
+    val address: String?,
+    // Null if nobody knows, asleep for example.
+    val online: Boolean?,
     val self: Boolean = false,
 )
 
@@ -78,7 +80,7 @@ data class HomeState(
     val devices: List<Device>,
     val notice: Notice? = null,
 ) {
-    val onlineCount get() = devices.count { it.online }
+    val onlineCount get() = devices.count { it.online == true }
 }
 
 data class SettingsState(

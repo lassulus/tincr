@@ -23,7 +23,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import io.github.tincr.VpnCore.Phase
 import io.github.tincr.ui.CameraDeniedDialog
-import io.github.tincr.ui.Device
 import io.github.tincr.ui.HomeState
 import io.github.tincr.ui.JoinScreen
 import io.github.tincr.ui.JoinStep
@@ -122,18 +121,27 @@ class MainActivity : ComponentActivity() {
         // Joining or leaving a network starts over.
         var page by rememberSaveable(join.joined) { mutableStateOf(Page.MAIN) }
         val status by TincrVpnService.status.collectAsState()
-        var nodes by remember { mutableStateOf(emptyMap<String, Boolean>()) }
+        // Read again whenever a join or leaving ends. What we know about one
+        // network says nothing about the next.
+        val config = remember(join.joined, join.step) { NetworkConfig.load(networkDir) }
+        var nodes by remember(config) { mutableStateOf(emptyMap<String, Boolean>()) }
+        var subnets by remember(config) { mutableStateOf(emptyMap<String, List<String>>()) }
         var cameraDenied by rememberSaveable { mutableStateOf(false) }
         val camera = rememberLauncherForActivityResult(RequestPermission()) { granted ->
             if (granted) scanning = true else cameraDenied = true
         }
         // Every request makes tincd run, so ask only while someone looks
         // and the answer can change.
-        LaunchedEffect(status.phase, shown) {
+        LaunchedEffect(status.phase, shown, config) {
             if (status.phase != Phase.ON) nodes = emptyMap()
             while (shown) {
                 if (status.phase != Phase.ON) break
-                nodes = withContext(Dispatchers.IO) { TincCtl(networkDir).nodes() }
+                // Set out here: an answer that comes too late gets dropped.
+                val (known, up) = withContext(Dispatchers.IO) {
+                    TincCtl(networkDir).run { subnets() to nodes() }
+                }
+                subnets = known
+                nodes = up
                 delay(pollDelayMillis(status.phase, anyPeer(nodes)) ?: break)
             }
         }
@@ -173,12 +181,11 @@ class MainActivity : ComponentActivity() {
             )
         }
         val scan = { camera.launch(Manifest.permission.CAMERA) }
-        val config = remember(join.joined, join.step) { NetworkConfig.load(networkDir) }
         val network = config.network ?: "your network"
         if (join.open && join.step != JoinStep.LEAVING) {
             val back = { if (join.step == JoinStep.IDLE) joiner.close() else joiner.cancel() }
             BackHandler(onBack = back)
-            JoinScreen(join, network.takeIf { join.joined }, joiner::edit, scan, joiner::start, back)
+            JoinScreen(join, network.takeIf { join.joined }, joiner::edit, scan, { refusal = null; joiner.start() }, back)
             return
         }
         if (!join.joined) {
@@ -190,7 +197,7 @@ class MainActivity : ComponentActivity() {
             Page.MAIN -> {
                 BackHandler(tab != Tab.Home) { tab = Tab.Home }
                 MainScreen(
-                    remember(status, nodes, config, refusal) { homeState(config, network, status, nodes) },
+                    remember(status, nodes, subnets, config, refusal) { homeState(config, network, status, nodes, subnets) },
                     tab, onTab = { tab = it },
                     // Stopping shows as off, so a tap then means on.
                     onToggle = {
@@ -210,7 +217,7 @@ class MainActivity : ComponentActivity() {
                     ),
                     leaving = join.step == JoinStep.LEAVING, error = join.error,
                     onJoinOther = { joiner.open() }, onLog = { page = Page.LOG },
-                    onLeave = joiner::leave, onBack = { page = Page.MAIN },
+                    onLeave = { refusal = null; joiner.leave() }, onBack = { page = Page.MAIN },
                 )
             }
             Page.LOG -> {
@@ -241,9 +248,8 @@ class MainActivity : ComponentActivity() {
         network: String,
         status: VpnStatus,
         nodes: Map<String, Boolean>,
+        subnets: Map<String, List<String>>,
     ): HomeState {
-        val self = cfg.name
-        val devices = cfg.hosts.map { Device(it, online = nodes[it] == true, self = it == self) }
         val link = when (status.phase) {
             Phase.OFF, Phase.STOPPING -> Link.Off
             Phase.STARTING -> Link.Connecting
@@ -253,7 +259,7 @@ class MainActivity : ComponentActivity() {
         return HomeState(
             network = network,
             link = link,
-            devices = devices,
+            devices = devices(cfg, nodes, subnets),
             notice = when {
                 status.lockdown -> Notice.Lockdown
                 status.phase != Phase.OFF -> null

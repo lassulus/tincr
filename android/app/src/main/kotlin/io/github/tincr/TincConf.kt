@@ -1,6 +1,7 @@
 package io.github.tincr
 
 import java.io.File
+import java.io.IOException
 
 // What the app reads from tincd's own config files.
 object TincConf {
@@ -10,12 +11,24 @@ object TincConf {
         return key.lowercase() to line.trim().drop(key.length).trim().removePrefix("=").trim()
     }
 
-    // The first value of `k` and its line.
-    private fun first(f: File, k: String): IndexedValue<String>? =
-        f.takeIf { it.isFile }?.readLines().orEmpty().withIndex()
+    // HostsJob may delete a host file at any time.
+    private fun lines(f: File): List<String> =
+        try {
+            f.readLines()
+        } catch (_: IOException) {
+            emptyList()
+        }
+
+    // The values of `k` and their lines.
+    private fun all(f: File, k: String): List<IndexedValue<String>> =
+        lines(f).withIndex()
             .map { (n, line) -> n to entry(line) }
-            .firstOrNull { (_, e) -> e.first == k && e.second.isNotEmpty() }
-            ?.let { (n, e) -> IndexedValue(n, e.second) }
+            .filter { (_, e) -> e.first == k && e.second.isNotEmpty() }
+            .map { (n, e) -> IndexedValue(n, e.second) }
+
+    private fun first(f: File, k: String) = all(f, k).firstOrNull()
+
+    fun subnets(hostFile: File): List<String> = all(hostFile, "subnet").map { it.value }
 
     fun name(dir: File): String? = first(File(dir, "tinc.conf"), "name")?.value
 
