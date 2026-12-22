@@ -331,6 +331,17 @@ Set this where nothing tells the daemon about network changes and the
 energy matters: it takes such a change for a lost connection and ends
 up at a short interval.
 Read at startup only.
+.It Va NetworkId Li = Ar ID Bq tincr extension
+Id of the network the device is on when
+.Nm tincd
+starts, up to 64 bytes without whitespace.
+Mobile apps pass it on the command line with
+.Fl o
+and then report only changes, over the control socket.
+An
+.Va OnDemand
+node learns one doorbell interval per id.
+Read at startup only.
 .It Va IdleTimeout Li = Ar SECONDS Pq 300 Bq tincr extension
 Seconds without unicast traffic after which an
 .Va OnDemand

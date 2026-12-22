@@ -338,14 +338,14 @@ yet; **DirectUDP** is the steady state. Any state returns to
 
 The control socket accepts the same requests as the original tinc
 implementation, each a line `18 <request> ...`. tincr adds three and
-extends one:
+extends one, mainly for mobile apps:
 
 | Request | Reply | Purpose |
 | ------- | ----- | ------- |
 | `18 16 <address>` | `18 16 <subnet> <owner>` rows, then `18 16` | The node the daemon routes `<address>` to. |
-| `18 17 [<server> ...]` | `18 17 <result>` | Replace the `DNSForward` list. An empty list turns forwarding off. A VPN front end sends the resolvers of the network underneath at start and on every network change. |
+| `18 17 [<server> ...]` | `18 17 <result>` | Replace the `DNSForward` list. An empty list turns forwarding off. The app sends the resolvers of the network underneath at start and on every network change. |
 | `18 18` | `18 18 <seconds>` | Check the doorbell now, or look for one if there is none. `<seconds>` is the time until the next check, `0` when none is planned and `-1` without `OnDemand`. |
-| `18 10 [<network>]` | `18 10 0` | Retry, as in the original. The optional `<network>` is an opaque id of up to 64 bytes without whitespace for the network the device is on. A sleeping node looks for a new doorbell and keeps one learned keepalive interval per id. |
+| `18 10 [<network>]` | `18 10 0` | The network changed: reconnect now. A sleeping node looks for a new doorbell. `<network>` is the id of the new network, up to 64 bytes without whitespace. At start the app passes the id on the command line: `tincd -o NetworkId=ID`. |
 
 `<result>` of request 17 is `0` when the list was replaced, `-1` when
 a server fails to parse as `IP[:port]` or is `DNSAddress` itself, and

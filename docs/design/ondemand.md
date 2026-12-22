@@ -120,8 +120,9 @@ one answer.
 
 ![Network change](ondemand/4-network-change.svg)
 
-- The front end reports a network change over the control socket,
-  with an optional network id.
+- tincd does not detect network changes itself. Mobile apps pass the
+  network id at start with `-o NetworkId=ID` and report changes over
+  the control socket.
 - A search that found nothing returns to the old doorbell and checks
   it at once.
 
@@ -139,7 +140,7 @@ one answer.
   was asked on. A doorbell that survives a network change is asked
   again at its first check.
 - All timers count the time the host was suspended, so an overdue check
-  fires on resume. A front end that schedules its own alarm can run
+  fires on resume. A mobile app with its own alarm can run
   the check over the control socket. Without a doorbell this starts
   the search that is waiting for its retry.
 - Without such reports, a node reads a network change as a dead NAT
