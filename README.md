@@ -30,6 +30,15 @@ nix build github:Mic92/tincr#packages.x86_64-linux.tincd
 > nix build github:Mic92/tincr#packages.x86_64-linux.tincd-compat
 > ```
 
+### Android
+
+- **Obtainium:** add `https://github.com/tincr/tincr`.
+- **F-Droid:** add the repository
+  `https://tincr.github.io/tincr/repo?fingerprint=E3B370C2EC784B15CA4FC254B74EE6EF5786E3FB5FE1E4A0391BA56DA637EF12`.
+
+Both offer the same APK. Joining a network needs an
+invitation from an existing node (`tinc invite`).
+
 ## Getting started
 
 [docs/QUICKSTART.md](docs/QUICKSTART.md) sets up a two-node mesh.

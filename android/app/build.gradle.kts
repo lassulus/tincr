@@ -23,8 +23,8 @@ android {
         applicationId = "io.github.tincr"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = (findProperty("tincr.versionCode") as String?)?.toInt() ?: 1
+        versionName = findProperty("tincr.versionName") as String? ?: "dev"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk.abiFilters += listOf("arm64-v8a", "x86_64")
     }

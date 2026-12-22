@@ -7,8 +7,15 @@
   tincd-android,
   # Emulator runs x86_64 while devices want aarch64.
   abi ? "arm64-v8a",
+  # The unsigned release APK alone, without the tests.
+  release ? false,
 }:
 let
+  # The app has the version of the tincd inside.
+  inherit ((lib.importTOML ../Cargo.toml).workspace.package) version;
+  part = i: lib.toInt (lib.elemAt (lib.versions.splitVersion version) i);
+  # Android only installs an update with a higher number.
+  versionCode = part 0 * 1000000 + part 1 * 1000 + part 2;
   android = import ./android-env.nix { inherit lib androidenv; };
   abiTarget = {
     "arm64-v8a" = "aarch64-linux-android";
@@ -18,7 +25,7 @@ let
 in
 stdenv.mkDerivation (finalAttrs: {
   pname = "tincr-app";
-  version = "0.1.0";
+  inherit version;
 
   src = lib.fileset.toSource {
     root = ../android;
@@ -45,32 +52,49 @@ stdenv.mkDerivation (finalAttrs: {
     mkdir -p app/src/main/jniLibs/${abi}
     cp ${tincd}/bin/tincd app/src/main/jniLibs/${abi}/libtincd.so
     cp ${tincd}/bin/tinc app/src/main/jniLibs/${abi}/libtinc.so
-    echo "android.aapt2FromMavenOverride=${android.aapt2}" >> gradle.properties
+    cat >> gradle.properties <<EOF
+    android.aapt2FromMavenOverride=${android.aapt2}
+    tincr.versionCode=${toString versionCode}
+    tincr.versionName=${version}
+    EOF
   '';
 
   preBuild = ''
     export ANDROID_USER_HOME=$TMPDIR/android-user
   '';
 
-  gradleBuildTask = [
-    "assembleDebug"
-    "assembleDebugAndroidTest"
-  ];
+  gradleBuildTask =
+    if release then
+      [ "assembleRelease" ]
+    else
+      [
+        "assembleDebug"
+        "assembleDebugAndroidTest"
+      ];
   # Renders every screen state on the JVM. The PNGs go to $out/screenshots.
-  doCheck = true;
+  doCheck = !release;
   gradleCheckTask = "recordRoborazziDebug";
   # AGP variant matching breaks the generic nixDownloadDeps task.
-  gradleUpdateTask = "assembleDebug assembleDebugAndroidTest recordRoborazziDebug";
+  gradleUpdateTask = "assembleDebug assembleDebugAndroidTest assembleRelease recordRoborazziDebug";
 
   env.ANDROID_HOME = android.fullSdkRoot;
 
-  installPhase = ''
-    runHook preInstall
-    install -Dm644 app/build/outputs/apk/debug/app-debug.apk \
-      $out/tincr.apk
-    install -Dm644 app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk \
-      $out/tincr-test.apk
-    cp -r app/build/outputs/roborazzi $out/screenshots
-    runHook postInstall
-  '';
+  installPhase =
+    if release then
+      ''
+        runHook preInstall
+        install -Dm644 app/build/outputs/apk/release/app-release-unsigned.apk \
+          $out/tincr.apk
+        runHook postInstall
+      ''
+    else
+      ''
+        runHook preInstall
+        install -Dm644 app/build/outputs/apk/debug/app-debug.apk \
+          $out/tincr.apk
+        install -Dm644 app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk \
+          $out/tincr-test.apk
+        cp -r app/build/outputs/roborazzi $out/screenshots
+        runHook postInstall
+      '';
 })

@@ -71,6 +71,7 @@
           tincr-app = (androidPkgsFor system).callPackage ./nix/android-app.nix {
             inherit (self.packages.${system}) tincd-android;
           };
+          tincr-app-release = self.packages.${system}.tincr-app.override { release = true; };
         }
       );
 
@@ -102,7 +103,12 @@
           clippy = tincd.clippy;
         }
         // pkgs.lib.optionalAttrs (system == "x86_64-linux") {
-          inherit (self.packages.${system}) tincd-android tincd-android-x86_64 tincr-app;
+          inherit (self.packages.${system})
+            tincd-android
+            tincd-android-x86_64
+            tincr-app
+            tincr-app-release
+            ;
           android-mesh = (androidPkgsFor system).callPackage ./nix/android-mesh-check.nix {
             inherit (self.packages.${system}) tincr-app;
           };
@@ -125,6 +131,29 @@
       );
 
       formatter = treefmt;
+
+      # Read by nixbot. Not a flake input, users of tincr need none of it.
+      herculesCI =
+        { primaryRepo, ... }:
+        let
+          pkgs = nixpkgs.legacyPackages.x86_64-linux;
+          nixbot = fetchTarball {
+            url = "https://github.com/Mic92/nixbot/archive/21b4bfd2c669e576d98c4ebe7587671d1c4c59fc.tar.gz";
+            sha256 = "sha256-KapD+CB0ot7jPfP1W6IwdEYjGKacsDql4JA1KuJmvWQ=";
+          };
+          tag = primaryRepo.tag or null;
+        in
+        {
+          onPush.default.outputs.effects =
+            nixpkgs.lib.optionalAttrs (tag != null && nixpkgs.lib.hasPrefix "v" tag)
+              {
+                android-publish = pkgs.callPackage ./nix/android-publish {
+                  inherit ((import "${nixbot}/nix/lib.nix").effects { inherit pkgs; }) mkEffect;
+                  release = self.packages.x86_64-linux.tincr-app-release;
+                  inherit tag;
+                };
+              };
+        };
 
       nixosModules.tincr = nixpkgs.lib.modules.importApply ./nix/module.nix { inherit crane; };
       darwinModules.tincr = nixpkgs.lib.modules.importApply ./nix/darwin-module.nix { inherit crane; };
