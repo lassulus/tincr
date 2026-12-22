@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use super::net::devio::DeviceIo;
 use super::sleeper::SleeperShell;
-use super::{ConnId, Daemon, TimerWhat};
+use super::{ConnId, Daemon, DaemonSettings, TimerWhat};
 use crate::event::{TimerHandle, Timers};
 use crate::graph::NodeId;
 use crate::outgoing::{OutOrigin, OutState, Outgoing, OutgoingId};
@@ -58,10 +58,10 @@ pub(crate) struct OnDemand {
 }
 
 impl OnDemand {
-    pub(crate) fn new(timers: &mut Timers<TimerWhat>, doorbell_keepalive: Option<u32>) -> Self {
+    pub(crate) fn new(timers: &mut Timers<TimerWhat>, settings: &DaemonSettings) -> Self {
         let now = timers.now();
         Self {
-            sleeper: SleeperShell::new(doorbell_keepalive, now),
+            sleeper: SleeperShell::new(settings, now),
             idle_timer: timers.add(TimerWhat::OnDemandIdle),
             hold_timer: None,
             last_active: now,
@@ -167,7 +167,7 @@ impl Daemon {
 
     /// Resume the timers and wake over the doorbell or by dialling.
     fn wake_up(&mut self, event: Event<ConnId, String>, why: &str) {
-        // First: a phone's front end takes its wake lock on this line.
+        // First: the Android app takes its wake lock on this line.
         log::info!(target: LOG_TARGET, "Waking up: {why}");
         let now = self.timers.now();
         if let Some(od) = self.ondemand.as_mut() {

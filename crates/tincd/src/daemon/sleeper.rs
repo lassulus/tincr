@@ -13,7 +13,7 @@ use tinc_crypto::os_rng;
 use tinc_proto::Request;
 
 use super::ondemand::LOG_TARGET;
-use super::{ConnId, Daemon, TimerWhat};
+use super::{ConnId, Daemon, DaemonSettings, TimerWhat};
 use crate::dispatch::send_deferred_ack;
 use crate::event::TimerHandle;
 use crate::keepalive::Keepalive;
@@ -29,9 +29,11 @@ pub(crate) struct SleeperShell {
 }
 
 impl SleeperShell {
-    pub(super) fn new(doorbell_keepalive: Option<u32>, now: Instant) -> Self {
+    pub(super) fn new(settings: &DaemonSettings, now: Instant) -> Self {
+        let mut keepalive = Keepalive::new(settings.doorbell_keepalive);
+        keepalive.network_changed(settings.network_id.as_deref());
         Self {
-            machine: Sleeper::new(Keepalive::new(doorbell_keepalive), now),
+            machine: Sleeper::new(keepalive, now),
             timer: None,
             inbox: VecDeque::new(),
             stepping: false,

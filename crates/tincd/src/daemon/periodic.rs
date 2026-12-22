@@ -541,8 +541,7 @@ impl Daemon {
     /// fire retry timers now, and kick the ping sweep so connects stuck on a
     /// pre-suspend fd are reaped this turn. Otherwise a laptop suspended past
     /// `MaxTimeout` waits up to 15 minutes. A sleeping `OnDemand` daemon
-    /// stays asleep and looks for a doorbell on the new network, named
-    /// by `network` if the front end has a name for it.
+    /// stays asleep and looks for a doorbell on the new network, `network`.
     pub(super) fn on_retry(&mut self, network: Option<String>) {
         self.sleeper_step(Event::NetworkChanged(network));
         if self.ondemand.as_ref().is_some_and(OnDemand::asleep) {

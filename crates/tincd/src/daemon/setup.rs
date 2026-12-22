@@ -945,7 +945,7 @@ impl Daemon {
 
         let ondemand = settings
             .on_demand
-            .then(|| OnDemand::new(&mut timers, settings.doorbell_keepalive));
+            .then(|| OnDemand::new(&mut timers, &settings));
 
         log::info!(target: "tincd", "Ready");
 

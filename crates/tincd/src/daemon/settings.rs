@@ -247,6 +247,8 @@ pub struct DaemonSettings {
     pub idle_timeout: u32,
     /// `DoorbellKeepalive`. `None`: learned per network.
     pub doorbell_keepalive: Option<u32>,
+    /// `NetworkId`: the network at startup, as in `REQ_RETRY`.
+    pub network_id: Option<String>,
 
     /// `UPnP = yes|udponly|no`. When
     /// not `No`, spawns a background thread that asks the LAN gateway
@@ -323,6 +325,7 @@ impl DaemonSettings {
             "DeviceStandby" => device_standby,
             "OnDemand" => on_demand,
             "DoorbellKeepalive" => doorbell_keepalive,
+            "NetworkId" => network_id,
             "UPnP" => upnp,
             "UPnPDiscoverWait" => upnp_discover_wait,
             "UPnPRefreshPeriod" => upnp_refresh_period,
@@ -382,6 +385,7 @@ impl Default for DaemonSettings {
             on_demand: false,
             idle_timeout: 300,
             doorbell_keepalive: None,
+            network_id: None,
             upnp: UpnpMode::No,
             upnp_discover_wait: 5,
             upnp_refresh_period: 60,
@@ -747,6 +751,10 @@ pub(crate) fn load_settings(config: &tinc_conf::Config) -> Result<DaemonSettings
     cfg_int!(config, "DoorbellKeepalive", u32, |v| {
         settings.doorbell_keepalive = Some(v.clamp(1, MAX_DURATION_SECS));
     });
+    settings.network_id = config
+        .lookup("NetworkId")
+        .next()
+        .map(|e| e.get_str().to_owned());
     if settings.on_demand {
         let clash = if settings.routing_mode != RoutingMode::Router {
             Some("requires Mode = router")
