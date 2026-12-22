@@ -32,6 +32,8 @@ object TincConf {
 
     fun name(dir: File): String? = first(File(dir, "tinc.conf"), "name")?.value
 
+    fun connectTo(dir: File): List<String> = all(File(dir, "tinc.conf"), "connectto").map { it.value }
+
     // tincd merges both files, sorts by line and then by path, and takes
     // the first.
     fun port(dir: File): String? =

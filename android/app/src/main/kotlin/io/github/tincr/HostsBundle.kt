@@ -80,6 +80,9 @@ object HostsBundle {
     internal fun sync(dir: File, bundle: Map<String, ByteArray>) {
         val own = TincConf.name(dir) ?: throw IOException("no Name in tinc.conf")
         if (own !in bundle) throw IOException("$own is not in it")
+        // It would leave us without a node to connect to.
+        val relays = TincConf.connectTo(dir)
+        if (relays.isNotEmpty() && relays.none(bundle::containsKey)) throw IOException("none of $relays is in it")
         val hosts = File(dir, "hosts")
         val tmp = File(dir, "hosts.new")
         for ((name, body) in bundle - own) {

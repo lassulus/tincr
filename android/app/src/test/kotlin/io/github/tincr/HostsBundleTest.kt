@@ -75,6 +75,21 @@ class HostsBundleTest {
     }
 
     @Test
+    fun aBundleMustKeepANodeToConnectTo() {
+        val before = hosts()
+        val bundle = mapOf("phone" to "x".toByteArray(), "new" to "new".toByteArray())
+        val conf = File(dir, "tinc.conf").apply { appendText("ConnectTo = gone\nConnectTo = gate\n") }
+        assertThrows(IOException::class.java) { HostsBundle.sync(dir, bundle) }
+        assertEquals(before, hosts())
+        HostsBundle.sync(dir, bundle + ("gate" to "old gate".toByteArray()))
+        assertEquals(setOf("phone", "gate", "new"), hosts().keys)
+        // Others may connect to a phone without ConnectTo.
+        conf.writeText("Name = phone\n")
+        HostsBundle.sync(dir, bundle)
+        assertEquals(setOf("phone", "new"), hosts().keys)
+    }
+
+    @Test
     fun pullsUntilTincdHasTheFiles() {
         val asked = CopyOnWriteArrayList<String?>()
         ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { server ->
