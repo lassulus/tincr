@@ -19,6 +19,7 @@ import android.os.HandlerThread
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import android.os.SystemClock
+import android.system.OsConstants
 import android.telephony.TelephonyManager
 import android.util.Log
 import io.github.tincr.VpnCore.Action
@@ -283,6 +284,9 @@ class TincrVpnService : VpnService() {
             // below the VPN. Wireless Android Auto does, to reach the
             // car's hotspot.
             .allowBypass()
+            // Without an address of a family Android blocks all of it.
+            .allowFamily(OsConstants.AF_INET)
+            .allowFamily(OsConstants.AF_INET6)
             .apply {
                 config.addresses.forEach { addAddress(it.address, it.prefix) }
                 config.routes.forEach { addRoute(it.address, it.prefix) }
