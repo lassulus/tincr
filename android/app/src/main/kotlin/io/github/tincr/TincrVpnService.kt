@@ -247,6 +247,7 @@ class TincrVpnService : VpnService() {
                 post(launch, Event.Failed("tincd did not take the tun device."))
             }
         }
+        HostsJob.schedule(this)
         return null
     }
 

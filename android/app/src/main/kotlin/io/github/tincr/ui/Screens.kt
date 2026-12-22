@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -235,10 +237,10 @@ private fun DevicesTab(state: HomeState, onHelpReport: () -> Unit, onVpnSettings
         Text("Devices", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 18.dp))
         state.notice?.let { NoticeBanner(it, onVpnSettings) }
         Spacer(Modifier.height(20.dp))
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            state.devices.forEach { DeviceRow(it) }
+        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            items(state.devices) { DeviceRow(it) }
         }
-        Spacer(Modifier.weight(1f))
+        Spacer(Modifier.height(10.dp))
         HelpButton(state.inviter, onHelpReport)
         Spacer(Modifier.height(24.dp))
     }

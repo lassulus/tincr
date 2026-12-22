@@ -15,6 +15,8 @@ data class NetworkConfig(
     val searchDomains: List<String>,
     val mtu: Int,
     val logLevel: Int = 2,
+    // See HostsBundle.
+    val bundleUrl: String? = null,
 ) {
     val name: String?
         get() = TincConf.name(dir)
@@ -31,6 +33,7 @@ data class NetworkConfig(
             var logLevel = 2
             var network: String? = null
             var inviter: String? = null
+            var bundleUrl: String? = null
 
             val f = File(dir, "vpn.conf")
             if (f.isFile) {
@@ -42,6 +45,7 @@ data class NetworkConfig(
                     when (key.lowercase()) {
                         "network" -> network = value
                         "inviter" -> inviter = value
+                        "bundle" -> bundleUrl = value
                         "address" -> cidr(value)?.let { addresses.add(it) }
                         "route" -> cidr(value)?.let { routes.add(it) }
                         "dns" -> dns.add(value)
@@ -51,7 +55,7 @@ data class NetworkConfig(
                     }
                 }
             }
-            return NetworkConfig(dir, network, inviter, addresses, routes, dns, domains, mtu, logLevel)
+            return NetworkConfig(dir, network, inviter, addresses, routes, dns, domains, mtu, logLevel, bundleUrl)
         }
 
         private fun cidr(s: String): CidrAddr? {

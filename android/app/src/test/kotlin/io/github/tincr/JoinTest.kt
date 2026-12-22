@@ -26,13 +26,14 @@ class JoinTest {
             Ifconfig = 10.243.42.42/16
             Route = 10.243.0.0/16
             Route = 42::/16
+            BundleUrl = https://example.org/hosts.tar.gz
             #-------------------------------------#
             Name = gate
             Address = 192.0.2.1 655
             Subnet = 10.243.0.1
         """.trimIndent().lines()
         assertEquals(
-            "network mesh\ninviter gate\naddress 10.243.42.42/16\nroute 10.243.0.0/16\nroute 42::/16\n",
+            "network mesh\ninviter gate\nbundle https://example.org/hosts.tar.gz\naddress 10.243.42.42/16\nroute 10.243.0.0/16\nroute 42::/16\n",
             Join.vpnConf(data),
         )
     }
