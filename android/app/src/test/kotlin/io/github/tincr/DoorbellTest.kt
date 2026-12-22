@@ -11,8 +11,6 @@ class DoorbellTest {
         assertEquals(2_520_000L, Doorbell.alarmDelayMillis(2520))
         // Awake or searching: ask again later.
         assertEquals(540_000L, Doorbell.alarmDelayMillis(0))
-        // tincd did not answer: it may be restarting.
-        assertEquals(540_000L, Doorbell.alarmDelayMillis(null))
         // Not OnDemand: no doorbell to check, no alarm.
         assertNull(Doorbell.alarmDelayMillis(-1))
     }

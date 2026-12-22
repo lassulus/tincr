@@ -100,7 +100,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         shown = true
-        // Android does not report a change of the lockdown setting.
+        // Someone waits for the network now.
         when (TincrVpnService.status.value.phase) {
             Phase.ON, Phase.ASLEEP -> tell(TincrVpnService.ACTION_REFRESH)
             else -> {}

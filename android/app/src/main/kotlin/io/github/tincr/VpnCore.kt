@@ -30,7 +30,7 @@ class VpnCore(private var enabled: Boolean) {
         data object Destroyed : Event
         data object Alarm : Event
 
-        // The user is back in the app and may have changed VPN settings.
+        // The user opened the app.
         data object Refresh : Event
 
         // tincd starts, and is told the network of the last Underlay.
@@ -48,7 +48,7 @@ class VpnCore(private var enabled: Boolean) {
 
         // tincd did not take this Report or Forward.
         data class Unsent(val action: Action) : Event
-        data object SyncDue : Event
+        data object CheckDue : Event
     }
 
     sealed interface Action {
@@ -66,8 +66,8 @@ class VpnCore(private var enabled: Boolean) {
         data class Forward(val dns: List<String>) : Action
         data object Keepalive : Action
 
-        // SyncDue after this time.
-        data class SyncLater(val millis: Long) : Action
+        // CheckDue after this time awake, instead of an earlier one.
+        data class CheckLater(val millis: Long) : Action
         data class SetAlarm(val millis: Long) : Action
         data class Hold(val purpose: Purpose, val millis: Long) : Action
         data class Release(val purpose: Purpose) : Action
@@ -98,6 +98,9 @@ class VpnCore(private var enabled: Boolean) {
     private var dns: List<String> = emptyList()
     private var sentDns: List<String>? = null
     private var lastLine: String? = null
+
+    // When tincd first failed to answer since its last answer.
+    private var silentSince: Long? = null
 
     // A sleeping tincd was told of a network. False until it asks a
     // relay again: a park line before that is of an earlier move.
@@ -161,6 +164,7 @@ class VpnCore(private var enabled: Boolean) {
                     asleep = false
                     out += Action.Hold(Purpose.EXCHANGE, Doorbell.EXCHANGE_LOCK_MS)
                     out += Action.Publish(Phase.ON)
+                    out += Action.CheckLater(CHECK_MS)
                 }
                 Doorbell.Event.SLEEP -> {
                     asleep = true
@@ -187,31 +191,59 @@ class VpnCore(private var enabled: Boolean) {
                 out += Action.Keepalive
             }
             is Event.Answer -> {
-                // Only a parked tincd has sent a PING that the lock waits
-                // for, and only a sleeping one has timers that need the alarm.
-                if (!asleep || event.seconds == null) out += Action.Release(Purpose.CHECK)
-                if (asleep) Doorbell.alarmDelayMillis(event.seconds)?.let { out += Action.SetAlarm(it) }
+                if (event.seconds == null) return unanswered(s, now, out)
+                silentSince = null
+                sync(out)
+                if (asleep) {
+                    // The lock stays: a parked tincd has sent a PING.
+                    Doorbell.alarmDelayMillis(event.seconds)?.let { out += Action.SetAlarm(it) }
+                } else {
+                    out += Action.Release(Purpose.CHECK)
+                    out += Action.CheckLater(CHECK_MS)
+                }
             }
             is Event.Underlay -> sync(out)
             is Event.Unsent -> {
                 if (event.action is Action.Report) sent = null else sentDns = null
-                // Asleep each try would hold the CPU, so the alarm does it.
-                out += if (asleep) Action.SetAlarm(Doorbell.ALARM_FLOOR_SECS * 1000L)
-                else Action.SyncLater(RETRY_MS)
+                unanswered(s, now, out)
             }
-            Event.SyncDue -> sync(out)
-            Event.Start, Event.Resume, Event.Refresh ->
-                out += Action.Publish(if (asleep) Phase.ASLEEP else Phase.ON)
-            // A tincd that ran for a while gets another try. One that
-            // dies young would die again.
-            is Event.Exited -> if (now - s.since >= RESTART_AFTER_MS) {
-                out += Action.Shutdown
-                launch(out)
+            // Asleep the alarm asks.
+            Event.CheckDue -> if (!asleep || silentSince != null) out += Action.Keepalive
+            // After an outage tincd may be minutes from its next try.
+            Event.Refresh -> if (asleep) {
+                out += Action.Keepalive
             } else {
-                stop(exitReason(event.code), out)
+                sent = null
+                sync(out)
             }
+            Event.Start, Event.Resume ->
+                out += Action.Publish(if (asleep) Phase.ASLEEP else Phase.ON)
+            is Event.Exited -> failed(s, exitReason(event.code), now, out)
             else -> common(event, out)
         }
+    }
+
+    // A hung tincd takes the network and the VPN's DNS with it. One
+    // missing answer may be a busy phone, or a dead tincd whose exit is
+    // about to arrive.
+    private fun unanswered(s: State.On, now: Long, out: MutableList<Action>) {
+        val since = silentSince ?: now.also { silentSince = it }
+        if (now - since >= SECOND_CHECK_MS) return failed(s, "tincd does not answer.", now, out)
+        out += if (asleep) Action.Hold(Purpose.CHECK, Doorbell.CHECK_LOCK_MS)
+        else Action.Release(Purpose.CHECK)
+        out += Action.CheckLater(SECOND_CHECK_MS)
+    }
+
+    // A tincd that ran for a while gets another try. One that fails
+    // young would fail again.
+    private fun failed(s: State.On, reason: String, now: Long, out: MutableList<Action>) {
+        if (now - s.since < RESTART_AFTER_MS) return stop(reason, out)
+        val hold = Action.Hold(Purpose.EXCHANGE, Doorbell.EXCHANGE_LOCK_MS)
+        // Stopping a hung tincd takes seconds, and Shutdown drops the locks.
+        if (asleep) out += hold
+        out += Action.Shutdown
+        if (asleep) out += hold
+        launch(out)
     }
 
     private fun common(event: Event, out: MutableList<Action>) {
@@ -249,6 +281,7 @@ class VpnCore(private var enabled: Boolean) {
     private fun launch(out: MutableList<Action>) {
         state = State.Starting
         lastLine = null
+        silentSince = null
         sent = Sent(null)
         out += Action.Publish(Phase.STARTING)
         out += Action.Launch
@@ -296,6 +329,7 @@ class VpnCore(private var enabled: Boolean) {
 
     companion object {
         const val RESTART_AFTER_MS = 60_000L
-        const val RETRY_MS = 30_000L
+        const val CHECK_MS = 60_000L
+        const val SECOND_CHECK_MS = 2_000L
     }
 }

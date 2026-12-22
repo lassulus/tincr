@@ -104,6 +104,8 @@ class TincrVpnService : VpnService() {
     // service alone that got a start since.
     private var seenStartId = 0
 
+    private val check = Runnable { dispatch(Event.CheckDue) }
+
     private val locks = WakeLocks()
     private val wakeLock by lazy {
         getSystemService(PowerManager::class.java)
@@ -185,9 +187,10 @@ class TincrVpnService : VpnService() {
             // tincd checks its doorbell now and says when it wants the
             // next check. Its own timer does not run while the phone sleeps.
             Action.Keepalive -> post(Event.Answer(TincCtl(dir).result(TincCtl.REQ_KEEPALIVE)))
-            is Action.SyncLater -> {
-                val launch = generation
-                handler.postDelayed({ if (launch == generation) dispatch(Event.SyncDue) }, action.millis)
+            // Does not count time the phone is suspended, nor wake it.
+            is Action.CheckLater -> {
+                handler.removeCallbacks(check)
+                handler.postDelayed(check, action.millis)
             }
             is Action.SetAlarm -> getSystemService(AlarmManager::class.java).setAndAllowWhileIdle(
                 AlarmManager.ELAPSED_REALTIME_WAKEUP,
@@ -352,11 +355,8 @@ class TincrVpnService : VpnService() {
 
     private fun shutdown() {
         generation++
+        handler.removeCallbacks(check)
         getSystemService(AlarmManager::class.java).cancel(keepaliveAlarm)
-        synchronized(locks) {
-            locks.clear()
-            need(0)
-        }
         netCallback?.let {
             getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(it)
         }
@@ -369,6 +369,10 @@ class TincrVpnService : VpnService() {
         daemon = null
         tun?.close()
         tun = null
+        synchronized(locks) {
+            locks.clear()
+            need(0)
+        }
     }
 
     private fun notification(): Notification {

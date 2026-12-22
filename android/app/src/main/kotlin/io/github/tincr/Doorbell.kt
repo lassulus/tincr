@@ -33,11 +33,9 @@ object Doorbell {
 
     // Milliseconds until the next REQ_KEEPALIVE, given tincd's answer to
     // this one: seconds until its next check, 0 for none planned, -1 for
-    // a tincd without OnDemand (null: stop asking), null for no answer.
-    fun alarmDelayMillis(answer: Int?): Long? = when {
-        answer != null && answer < 0 -> null
-        else -> maxOf(answer ?: 0, ALARM_FLOOR_SECS) * 1000L
-    }
+    // a tincd without OnDemand (null: stop asking).
+    fun alarmDelayMillis(answer: Int): Long? =
+        if (answer < 0) null else maxOf(answer, ALARM_FLOOR_SECS) * 1000L
 
     // What tincd keys its keepalive interval on. Wi-Fi networks are not
     // told apart: their SSID needs the location permission.

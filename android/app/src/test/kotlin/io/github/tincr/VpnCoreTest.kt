@@ -16,6 +16,8 @@ class VpnCoreTest {
     private val wake = Event.Line("[INFO  tincd::ondemand] Waking up: WAKE from hub")
     private val wifi = Network(1, "wifi", validated = true)
     private val dns = listOf("192.168.1.1")
+    private val released = Action.Release(Purpose.CHECK)
+    private val checkLater = Action.CheckLater(VpnCore.CHECK_MS)
     private val off = listOf(
         Action.Publish(Phase.STOPPING),
         Action.Remember(false),
@@ -79,8 +81,14 @@ class VpnCoreTest {
     }
 
     @Test
-    fun refreshPublishesButNeverStarts() {
-        assertEquals(listOf(Action.Publish(Phase.ON)), running().step(Event.Refresh, 0))
+    fun openingTheAppHurriesTincdButNeverStartsIt() {
+        val core = running()
+        core.step(Event.Underlay(wifi), 0)
+        // Ends the backoff after an outage.
+        assertEquals(listOf(Action.Report("wifi")), core.step(Event.Refresh, 0))
+        core.step(parked, 0)
+        // Checks the doorbell or looks for one. Moving it needs a new network.
+        assertEquals(listOf(Action.Keepalive), core.step(Event.Refresh, 0))
         assertEquals(listOf(Action.Finish), VpnCore(enabled = true).step(Event.Refresh, 0))
     }
 
@@ -123,18 +131,58 @@ class VpnCoreTest {
         val core = running()
         core.step(Event.Underlay(wifi, dns), 0)
         assertEquals(
-            listOf(Action.SyncLater(VpnCore.RETRY_MS)),
+            listOf(released, Action.CheckLater(VpnCore.SECOND_CHECK_MS)),
             core.step(Event.Unsent(Action.Forward(dns)), 0),
         )
-        assertEquals(listOf(Action.Forward(dns)), core.step(Event.SyncDue, 0))
-        assertEquals(emptyList<Action>(), core.step(Event.SyncDue, 0))
-        // Asleep the alarm does it, a hung tincd must not keep the CPU on.
-        core.step(parked, 0)
+        assertEquals(listOf(Action.Keepalive), core.step(Event.CheckDue, 0))
+        assertEquals(listOf(Action.Forward(dns), released, checkLater), core.step(Event.Answer(0), 0))
+        assertEquals(listOf(released, checkLater), core.step(Event.Answer(0), 0))
+    }
+
+    @Test
+    fun hungTincdIsStartedAgain() {
+        val core = running()
+        val late = VpnCore.RESTART_AFTER_MS
+        // Once may be a busy phone.
+        core.step(Event.Answer(null), late)
+        core.step(Event.Answer(0), late + 7_000)
+        assertFalse(Action.Shutdown in core.step(Event.Answer(null), late + 14_000))
+        assertEquals(listOf(Action.Keepalive), core.step(Event.CheckDue, late + 16_000))
         assertEquals(
-            listOf(Action.SetAlarm(540_000)),
-            core.step(Event.Unsent(Action.Report("wifi")), 0),
+            listOf(Action.Shutdown, Action.Publish(Phase.STARTING), Action.Launch),
+            core.step(Event.Answer(null), late + 21_000),
         )
-        assertTrue(Action.Report("wifi") in core.step(Event.Alarm, 0))
+    }
+
+    @Test
+    fun deadTincdIsNotTakenForAHungOne() {
+        val core = running()
+        // Its socket refuses at once, before its exit is known.
+        core.step(Event.Unsent(Action.Forward(emptyList())), 0)
+        assertFalse(Action.Shutdown in core.step(Event.Answer(null), 0))
+        assertTrue(Action.Publish(Phase.OFF, "tincd exited (1): ${ready.text}") in core.step(Event.Exited(1), 0))
+    }
+
+    @Test
+    fun hungTincdIsReplacedWhileThePhoneSleeps() {
+        val core = running()
+        val late = VpnCore.RESTART_AFTER_MS
+        core.step(parked, 0)
+        // The alarm asks from now on.
+        assertEquals(emptyList<Action>(), core.step(Event.CheckDue, late))
+        assertEquals(
+            listOf(
+                Action.Hold(Purpose.CHECK, Doorbell.CHECK_LOCK_MS),
+                Action.CheckLater(VpnCore.SECOND_CHECK_MS),
+            ),
+            core.step(Event.Answer(null), late),
+        )
+        assertEquals(listOf(Action.Keepalive), core.step(Event.CheckDue, late))
+        val awake = Action.Hold(Purpose.EXCHANGE, Doorbell.EXCHANGE_LOCK_MS)
+        assertEquals(
+            listOf(awake, Action.Shutdown, awake, Action.Publish(Phase.STARTING), Action.Launch),
+            core.step(Event.Answer(null), late + VpnCore.SECOND_CHECK_MS),
+        )
     }
 
     @Test
@@ -176,17 +224,12 @@ class VpnCoreTest {
             listOf(Action.Keepalive, Action.Release(Purpose.EXCHANGE)),
             core.step(parked, 0),
         )
-        // No answer: nothing to wait for, but ask again.
-        assertEquals(
-            listOf(Action.Release(Purpose.CHECK), Action.SetAlarm(540_000)),
-            core.step(Event.Answer(null), 0),
-        )
     }
 
     @Test
     fun awakeTincdNeedsNeitherLockNorAlarm() {
         val core = running()
-        val unlock = listOf(Action.Release(Purpose.CHECK))
+        val unlock = listOf(released, checkLater)
         assertEquals(unlock, core.step(Event.Answer(0), 0))
         assertEquals(unlock, core.step(Event.Answer(-1), 0))
         assertEquals(listOf(Action.Report("wifi")), core.step(Event.Underlay(wifi), 0))
@@ -221,7 +264,7 @@ class VpnCoreTest {
             listOf(hold, Action.Publish(Phase.ASLEEP)),
             core.step(Event.Line("[INFO  tincd::ondemand] No traffic for 300 seconds, going to sleep"), 0),
         )
-        assertEquals(listOf(hold, Action.Publish(Phase.ON)), core.step(wake, 0))
+        assertEquals(listOf(hold, Action.Publish(Phase.ON), checkLater), core.step(wake, 0))
     }
 
     @Test
