@@ -265,6 +265,10 @@ class VpnCoreTest {
             core.step(Event.Line("[INFO  tincd::ondemand] No traffic for 300 seconds, going to sleep"), 0),
         )
         assertEquals(listOf(hold, Action.Publish(Phase.ON), checkLater), core.step(wake, 0))
+        assertEquals(
+            listOf(Action.Release(Purpose.EXCHANGE)),
+            core.step(Event.Line("[INFO  tincd::ondemand] Traffic flows both ways"), 0),
+        )
     }
 
     @Test

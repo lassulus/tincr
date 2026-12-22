@@ -30,7 +30,9 @@ connected mesh.
 
 **Data.** Packets travel directly between peers over UDP as usual,
 including `LocalDiscovery`. Packets that have no route or tunnel key
-yet are held for up to 10 s, so the first ping succeeds.
+yet are held for up to 10 s, so the first ping succeeds. The node logs
+when directed unicast has passed both ways after a wake. From then on a
+mobile app needs no wake lock: each packet wakes the host.
 
 ### Traffic that keeps a node awake
 

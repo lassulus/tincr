@@ -16,16 +16,25 @@ use crate::subnet_tree::{Owner, SubnetTree};
 
 pub(crate) struct DeviceIo {
     dev: Box<dyn Device>,
-    /// `Some` with `OnDemand`: directed unicast crossed since the last
-    /// [`Self::take_activity`].
-    activity: Option<bool>,
+    /// `Some` with `OnDemand`.
+    activity: Option<Activity>,
+}
+
+/// Directed unicast that crossed.
+#[derive(Default)]
+struct Activity {
+    /// Since the last [`DeviceIo::take_activity`].
+    recent: bool,
+    /// Since the last [`DeviceIo::start_exchange`], by direction.
+    sent: bool,
+    received: bool,
 }
 
 impl DeviceIo {
     pub(crate) fn new(dev: Box<dyn Device>, on_demand: bool) -> Self {
         Self {
             dev,
-            activity: on_demand.then_some(false),
+            activity: on_demand.then(Activity::default),
         }
     }
 
@@ -45,7 +54,8 @@ impl DeviceIo {
     ) -> bool {
         let hit = self.activity.is_some() && Self::is_directed(frame, subnets, dns);
         if let Some(activity) = self.activity.as_mut() {
-            *activity |= hit;
+            activity.recent |= hit;
+            activity.sent |= hit;
         }
         hit
     }
@@ -58,7 +68,9 @@ impl DeviceIo {
 
     fn delivered(&mut self, frame: &[u8], subnets: &SubnetTree) {
         if let Some(activity) = self.activity.as_mut() {
-            *activity |= directed(frame, subnets, None, None);
+            let hit = directed(frame, subnets, None, None);
+            activity.recent |= hit;
+            activity.received |= hit;
         }
     }
 
@@ -106,7 +118,22 @@ impl DeviceIo {
     /// Whether directed unicast crossed in either direction since the
     /// last call.
     pub(crate) fn take_activity(&mut self) -> bool {
-        self.activity.as_mut().is_some_and(mem::take)
+        self.activity
+            .as_mut()
+            .is_some_and(|a| mem::take(&mut a.recent))
+    }
+
+    /// Watch for [`Self::both_ways`] anew. `sent`: a frame we already
+    /// read from the device is the first of the exchange.
+    pub(crate) fn start_exchange(&mut self, sent: bool) {
+        if let Some(activity) = self.activity.as_mut() {
+            activity.sent = sent;
+            activity.received = false;
+        }
+    }
+
+    pub(crate) fn both_ways(&self) -> bool {
+        self.activity.as_ref().is_some_and(|a| a.sent && a.received)
     }
 }
 
@@ -234,6 +261,15 @@ mod tests {
         assert!(io.take_activity());
         assert!(io.directed_read(&v4([10, 66, 0, 1]), &t, None));
         assert!(io.take_activity());
+
+        // Neither the packet that woke us nor strays from before are an
+        // answer to it.
+        io.start_exchange(true);
+        assert!(!io.both_ways());
+        assert!(io.directed_read(&v4([10, 66, 0, 1]), &t, None));
+        assert!(!io.both_ways());
+        io.deliver(&mut None, &v4([10, 66, 42, 42]), &t);
+        assert!(io.both_ways());
 
         let mut off = DeviceIo::new(Box::new(tinc_device::Dummy), false);
         assert!(!off.directed_read(&v4([10, 66, 0, 1]), &t, None));

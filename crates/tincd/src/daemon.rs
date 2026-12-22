@@ -933,6 +933,7 @@ impl Daemon {
             {
                 self.ondemand_flush();
             }
+            self.ondemand_answered();
             if self.doorbells.has_held() {
                 self.doorbell_tick();
             }

@@ -8,7 +8,8 @@ class WakeLocks {
         // The doorbell check an alarm started.
         CHECK,
 
-        // tincd wakes up or goes to sleep. Ends when it is parked.
+        // tincd wakes up or goes to sleep. Ends when the packet that woke
+        // it is answered, or when it is parked.
         EXCHANGE,
 
         // A sleeping tincd moves its doorbell to another network. Ends

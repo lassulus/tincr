@@ -54,6 +54,8 @@ pub(crate) struct OnDemand {
     last_active: Instant,
     /// Start of the window in which unroutable packets are held.
     woke_at: Instant,
+    /// Woken by a packet that has not been answered yet.
+    unanswered: bool,
     held: VecDeque<Held>,
 }
 
@@ -66,6 +68,7 @@ impl OnDemand {
             hold_timer: None,
             last_active: now,
             woke_at: now,
+            unanswered: false,
             held: VecDeque::new(),
         }
     }
@@ -173,7 +176,9 @@ impl Daemon {
         if let Some(od) = self.ondemand.as_mut() {
             od.woke_at = now;
             od.last_active = now;
+            od.unanswered = true;
         }
+        self.device.start_exchange(matches!(event, Event::Traffic));
         self.timers.resume();
         let check = self.idle_check_interval();
         if let Some(od) = &self.ondemand {
@@ -181,6 +186,20 @@ impl Daemon {
         }
         self.sleeper_step(event);
         self.ondemand_conn_lost();
+    }
+
+    /// Log when the packet that woke us and an answer to it have gone
+    /// through. Runs after each loop turn.
+    pub(super) fn ondemand_answered(&mut self) {
+        if let Some(od) = self.ondemand.as_mut()
+            && od.unanswered
+            && od.held.is_empty()
+            && self.device.both_ways()
+        {
+            od.unanswered = false;
+            // The Android app releases its wake lock on this line.
+            log::info!(target: LOG_TARGET, "Traffic flows both ways");
+        }
     }
 
     /// Dial every idle `ConnectTo` slot at once. The first to reach
@@ -295,6 +314,7 @@ impl Daemon {
         }
         self.sleeper_step(Event::Idle { active });
         if let Some(od) = self.ondemand.as_mut() {
+            od.unanswered = false;
             od.held.clear();
             od.hold_timer = None;
         }

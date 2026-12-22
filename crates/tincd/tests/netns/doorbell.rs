@@ -145,6 +145,9 @@ fn third_node_wakes_the_sleeper() {
     thread::sleep(Duration::from_millis(3500));
 
     mesh.bob_pings_alice();
+    // Logged once per wake, and by the time she answers a second ping.
+    mesh.bob_pings_alice();
+    assert_eq!(mesh.alice_log_count("Traffic flows both ways"), 1);
     let log = mesh.pair.alice.log();
     assert!(log.contains("Waking up: WAKE from r1"), "{}", mesh.logs());
     assert!(log.contains("Left the doorbell at r1"), "{}", mesh.logs());
@@ -159,7 +162,9 @@ fn third_node_wakes_the_sleeper() {
     // IdleTimeout = 2: `DORMANT` on the active connection this time.
     assert_eq!(mesh.wait_parked(), 0);
     mesh.bob_pings_alice();
+    mesh.bob_pings_alice();
     assert_eq!(mesh.alice_log_count("Waking up: WAKE from r1"), 2);
+    assert_eq!(mesh.alice_log_count("Traffic flows both ways"), 2);
     assert_eq!(mesh.alice_log_count("SPTPS handshake completed with r1"), 1);
     mesh.finish();
 }

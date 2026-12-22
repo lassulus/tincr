@@ -166,6 +166,7 @@ class VpnCore(private var enabled: Boolean) {
                     out += Action.Publish(Phase.ON)
                     out += Action.CheckLater(CHECK_MS)
                 }
+                Doorbell.Event.ANSWERED -> out += Action.Release(Purpose.EXCHANGE)
                 Doorbell.Event.SLEEP -> {
                     asleep = true
                     out += Action.Hold(Purpose.EXCHANGE, Doorbell.EXCHANGE_LOCK_MS)
