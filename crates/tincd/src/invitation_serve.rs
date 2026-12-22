@@ -20,13 +20,12 @@ use tinc_conf::HostDirs;
 
 use tinc_conf::read_pem;
 use tinc_crypto::b64;
-use tinc_crypto::invite::{Headers, cookie_filename, strip_headers};
+use tinc_crypto::invite::{COOKIE_LEN, Headers, cookie_filename, strip_headers};
 
 use std::io;
 use std::io::ErrorKind;
 use std::os::unix::fs::OpenOptionsExt;
 use std::str;
-pub(crate) use tinc_crypto::invite::COOKIE_LEN;
 use tinc_crypto::sign::SigningKey;
 use tinc_proto::check_id;
 
@@ -40,16 +39,20 @@ pub(crate) const CHUNK_SIZE: usize = 1024;
 /// Invitation handshake phase.
 #[derive(Debug)]
 pub(crate) enum InvitePhase {
-    /// type != 0 || len != 18 → close.
     WaitingCookie,
     /// `c->status.invitation_used = true`.
-    WaitingPubkey { name: String, headers: Headers },
+    WaitingPubkey {
+        name: String,
+        headers: Headers,
+    },
     /// Post-ACK terminal state; any further record terminates the conn.
     Done,
 }
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ServeError {
+    #[error("unexpected record: {0}")]
+    UnexpectedRecord(String),
     /// Single-use: an already-used cookie shows up as ENOENT here too.
     #[error("non-existing or already-used invitation")]
     NonExisting,

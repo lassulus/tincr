@@ -40,6 +40,7 @@ mod dp;
 mod dump;
 mod gossip;
 pub(crate) mod intervals;
+mod invitation;
 mod metaconn;
 pub(crate) mod net;
 pub use net::MAX_PENDING_META;

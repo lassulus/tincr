@@ -4,10 +4,7 @@ use super::ondemand::OnDemand;
 use super::{ConnId, Daemon};
 
 use std::io;
-use std::net::SocketAddr;
 use std::os::fd::{AsFd, OwnedFd};
-use std::path::Path;
-use std::time::SystemTime;
 
 use crate::conn::{Connection, Doorbell, FeedResult, SptpsEvent};
 use crate::dispatch::{
@@ -15,13 +12,11 @@ use crate::dispatch::{
     handle_id, record_body, send_ack,
 };
 use crate::invitation_serve::InvitePhase;
-use crate::keys;
 use crate::sleeper::Event;
 use crate::socks::Reply;
 use crate::tunnel::{MTU, Via};
-use crate::{clock, invitation_serve, socks};
+use crate::{clock, socks};
 
-use crate::addrcache::AddressCache;
 use crate::dispatch::REQ_DISCONNECT;
 use crate::dispatch::REQ_DNS_FORWARD;
 use crate::dispatch::REQ_DUMP_CONNECTIONS;
@@ -37,11 +32,7 @@ use crate::dispatch::REQ_RETRY;
 use crate::dispatch::REQ_SET_DEBUG;
 use crate::event::Io;
 use crate::log_tap;
-use crate::scriptworker::Job;
 use crate::tcp_tunnel;
-use std::fs;
-use std::str;
-use tinc_crypto::invite::Headers;
 use tinc_crypto::os_rng;
 use tinc_proto::Request;
 use tinc_sptps::Output;
@@ -812,229 +803,6 @@ impl Daemon {
         // Tell upstream relays our MTU floor.
         nw |= self.send_mtu_info(from_nid, &from_name, i32::from(MTU), true);
         nw
-    }
-
-    /// Records dispatch by `(type, InvitePhase)`, not `check_gate` —
-    /// the bytes are file chunks and b64 pubkeys, not request lines.
-    pub(super) fn dispatch_invitation_outputs(
-        &mut self,
-        id: ConnId,
-        outs: Vec<tinc_sptps::Output>,
-    ) -> bool {
-        let mut needs_write = false;
-
-        for o in outs {
-            let Some(conn) = self.conns.get_mut(id) else {
-                return needs_write;
-            };
-            match o {
-                Output::Wire { bytes, .. } => {
-                    needs_write |= conn.send_raw(&bytes);
-                }
-                Output::HandshakeDone => {
-                    // Swallow. Invitations don't ACK.
-                    log::debug!(target: "tincd::auth",
-                                "Invitation SPTPS handshake done with {}",
-                                conn.hostname);
-                }
-                Output::Record { record_type, bytes } => {
-                    let phase = conn.invite.take();
-                    let hostname = conn.hostname.clone();
-                    let conn_addr = conn.address;
-
-                    match (record_type, phase) {
-                        (0, Some(InvitePhase::WaitingCookie))
-                            if bytes.len() == invitation_serve::COOKIE_LEN =>
-                        {
-                            let mut cookie = [0u8; invitation_serve::COOKIE_LEN];
-                            cookie.copy_from_slice(&bytes);
-
-                            // Already checked at id_h.
-                            let Some(inv_key) = self.invitation_key.as_ref() else {
-                                log::error!(target: "tincd::auth",
-                                            "invitation key vanished mid-handshake");
-                                self.terminate(id);
-                                return needs_write;
-                            };
-
-                            let result = invitation_serve::serve_cookie(
-                                &self.confbase,
-                                inv_key,
-                                &cookie,
-                                &self.name,
-                                self.settings.invitation_lifetime,
-                                SystemTime::now(),
-                            );
-                            let invitation_serve::Served {
-                                contents,
-                                name: invited_name,
-                                headers,
-                                used_path,
-                            } = match result {
-                                Ok(t) => t,
-                                Err(e) => {
-                                    log::error!(target: "tincd::auth",
-                                                "Invitation from {hostname}: {e}");
-                                    self.terminate(id);
-                                    return needs_write;
-                                }
-                            };
-
-                            let Some(conn) = self.conns.get_mut(id) else {
-                                return needs_write;
-                            };
-                            conn.name.clone_from(&invited_name);
-
-                            for chunk in invitation_serve::chunk_file(
-                                &contents,
-                                invitation_serve::CHUNK_SIZE,
-                            ) {
-                                needs_write |= conn.send_sptps_record(0, chunk);
-                            }
-                            needs_write |= conn.send_sptps_record(1, &[]);
-
-                            // Unlink before the type-1 reply arrives; the
-                            // rename already enforced single-use.
-                            if let Err(e) = fs::remove_file(&used_path) {
-                                log::warn!(target: "tincd::auth",
-                                            "Failed to unlink {}: {e}",
-                                            used_path.display());
-                            }
-
-                            conn.invite = Some(InvitePhase::WaitingPubkey {
-                                name: invited_name.clone(),
-                                headers,
-                            });
-
-                            log::info!(target: "tincd::auth",
-                                        "Invitation successfully sent to {invited_name} ({hostname})");
-                        }
-
-                        (1, Some(InvitePhase::WaitingPubkey { name, headers })) => {
-                            let Headers { replace, env } = headers;
-                            // newline check happens inside finalize().
-                            let Ok(pubkey_b64) = str::from_utf8(&bytes) else {
-                                log::error!(target: "tincd::auth",
-                                            "Invalid pubkey from {name} ({hostname}): non-UTF-8");
-                                self.terminate(id);
-                                return needs_write;
-                            };
-
-                            let cfg = keys::read_host_config(&self.hosts, &name);
-                            let current = keys::read_ecdsa_public_key(&cfg, &self.hosts, &name);
-                            let host_path = match invitation_serve::finalize(
-                                &self.hosts,
-                                &name,
-                                pubkey_b64,
-                                replace.as_deref(),
-                                current.as_ref(),
-                            ) {
-                                Ok(host_path) => {
-                                    log::info!(target: "tincd::auth",
-                                                "Key successfully received from {name} ({hostname}), \
-                                                 wrote {}",
-                                                host_path.display());
-                                    host_path
-                                }
-                                Err(e) => {
-                                    log::error!(target: "tincd::auth",
-                                                "Finalize invitation for {name} ({hostname}): {e}");
-                                    self.terminate(id);
-                                    return needs_write;
-                                }
-                            };
-
-                            // Write addr cache. Our cache is per-
-                            // Outgoing not per-Node, but write the
-                            // file anyway so a future ConnectTo finds
-                            // it.
-                            if let Some(addr) = conn_addr.and_then(|a| self.underlay(a)) {
-                                let mut cache = AddressCache::open(&self.confbase, &name);
-                                cache.add_recent(addr);
-                                if let Some((path, bytes)) = cache.serialize() {
-                                    self.script_worker.submit(Job::WriteFile { path, bytes });
-                                }
-                                cache.disarm();
-                            }
-
-                            // A replace revokes the old key on this node,
-                            // so drop the old device's session now rather
-                            // than on its next reconnect.
-                            if replace.is_some() {
-                                let old: Vec<ConnId> = self
-                                    .conns
-                                    .iter()
-                                    .filter(|(cid, c)| *cid != id && !c.control && c.name == name)
-                                    .map(|(cid, _)| cid)
-                                    .collect();
-                                for cid in old {
-                                    log::info!(target: "tincd::auth",
-                                               "Closing connection with {name}: key replaced");
-                                    self.terminate(cid);
-                                }
-                            }
-
-                            self.run_invitation_accepted_script(
-                                &name,
-                                &host_path,
-                                replace.as_deref(),
-                                env,
-                                conn_addr,
-                            );
-
-                            // empty type-2 = ACK; joiner closes after
-                            // reading it.
-                            let Some(conn) = self.conns.get_mut(id) else {
-                                return needs_write;
-                            };
-                            needs_write |= conn.send_sptps_record(2, &[]);
-
-                            // Stay open (joiner closes; we EOF
-                            // normally). Don't terminate — type-2
-                            // still in outbuf. Terminal phase: any
-                            // further record hits the catch-all arm.
-                            conn.invite = Some(InvitePhase::Done);
-                        }
-
-                        (rt, ph) => {
-                            log::error!(target: "tincd::auth",
-                                        "Unexpected invitation record type={rt} \
-                                         len={} phase={ph:?} from {hostname}",
-                                        bytes.len());
-                            self.terminate(id);
-                            return needs_write;
-                        }
-                    }
-                }
-            }
-        }
-        needs_write
-    }
-
-    pub(super) fn run_invitation_accepted_script(
-        &self,
-        node: &str,
-        host_file: &Path,
-        replaced: Option<&str>,
-        extra: Vec<(String, String)>,
-        addr: Option<SocketAddr>,
-    ) {
-        let mut env = self.script_env();
-        env.add("NODE", node.to_owned());
-        // With HostsOverlayDirectory the file is not at hosts/$NODE.
-        env.add("HOST_FILE", host_file.display().to_string());
-        if let Some(k) = replaced {
-            env.add("REPLACE", k.to_owned());
-        }
-        for (k, v) in extra {
-            env.add(k, v);
-        }
-        if let Some(a) = addr {
-            env.add("REMOTEADDRESS", a.ip().to_string());
-            env.add("REMOTEPORT", a.port().to_string());
-        }
-        // Queued so a slow hook cannot delay the joiner's ACK.
-        self.submit_script("invitation-accepted".to_owned(), env);
     }
 }
 
