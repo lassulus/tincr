@@ -67,7 +67,6 @@ class JoinError(val text: String, val details: String) : Exception(text) {
 
 data class Device(
     val name: String,
-    val role: String,
     val online: Boolean,
     val self: Boolean = false,
 )

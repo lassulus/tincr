@@ -7,7 +7,6 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import com.github.takahirom.roborazzi.captureRoboImage
-import io.github.tincr.ui.AdvancedScreen
 import io.github.tincr.ui.AlreadyJoinedDialog
 import io.github.tincr.ui.CameraDeniedDialog
 import io.github.tincr.ui.Device
@@ -17,6 +16,7 @@ import io.github.tincr.ui.JoinScreen
 import io.github.tincr.ui.JoinState
 import io.github.tincr.ui.JoinStep
 import io.github.tincr.ui.Link
+import io.github.tincr.ui.LogScreen
 import io.github.tincr.ui.MainScreen
 import io.github.tincr.ui.Notice
 import io.github.tincr.ui.OnboardingScreen
@@ -44,10 +44,10 @@ class ScreenshotTest {
         link = Link.Connected,
         inviter = "Jörg",
         devices = listOf(
-            Device("Jörg’s server", "Backups & photos", online = true),
-            Device("Mama’s phone", "", online = true, self = true),
-            Device("Papa’s laptop", "Last seen yesterday", online = false),
-            Device("Living room TV", "Media", online = true),
+            Device("Jörg’s server", online = true),
+            Device("Mama’s phone", online = true, self = true),
+            Device("Papa’s laptop", online = false),
+            Device("Living room TV", online = true),
         ),
     )
 
@@ -96,7 +96,31 @@ class ScreenshotTest {
         main(family.copy(link = Link.Off, notice = notice), Tab.Home)
     }
     @Test fun help() = shot("4_help") { main(family, Tab.Help) }
-    @Test fun advanced() = shot("5_advanced") {
-        AdvancedScreen("tincd 0.1.0 starting\nListening on 0.0.0.0 port 12655\nConnected to gate", onBack = {})
+    @Test fun log() = shot("5_log") {
+        LogScreen("tincd 0.1.0 starting\nListening on 0.0.0.0 port 12655\nConnected to gate", onBack = {})
     }
+
+    @Config(qualifiers = "+night")
+    @Test fun homeDark() = shot("6_dark_home") { main(family.copy(notice = Notice.Lockdown), Tab.Home) }
+
+    @Config(qualifiers = "+night")
+    @Test fun joinDark() = joinShot("6_dark_join", join.copy(error = JoinError(JoinError.REFUSED, "x")))
+
+    @Config(qualifiers = "w852dp-h393dp-land")
+    @Test fun homeLandscape() = shot("7_land_home") { main(family.copy(notice = Notice.Lockdown), Tab.Home) }
+
+    @Config(qualifiers = "w852dp-h393dp-land")
+    @Test fun onboardingLandscape() = shot("7_land_onboarding") { OnboardingScreen({}, {}) }
+
+    @Config(qualifiers = "w393dp-h400dp")
+    @Test fun homeSplitScreen() = shot("7_split_home") { main(family, Tab.Home) }
+
+    @Config(fontScale = 2f)
+    @Test fun onboardingLargeFont() = shot("8_font_onboarding") { OnboardingScreen({}, {}) }
+
+    @Config(fontScale = 2f)
+    @Test fun homeLargeFont() = shot("8_font_home") { main(family, Tab.Home) }
+
+    @Config(fontScale = 2f)
+    @Test fun devicesLargeFont() = shot("8_font_devices") { main(family, Tab.Devices) }
 }

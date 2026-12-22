@@ -10,10 +10,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
 import androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult
-import com.journeyapps.barcodescanner.ScanContract
-import com.journeyapps.barcodescanner.ScanOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -23,7 +22,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import io.github.tincr.VpnCore.Phase
-import io.github.tincr.ui.AdvancedScreen
 import io.github.tincr.ui.AlreadyJoinedDialog
 import io.github.tincr.ui.CameraDeniedDialog
 import io.github.tincr.ui.Device
@@ -31,9 +29,11 @@ import io.github.tincr.ui.HomeState
 import io.github.tincr.ui.JoinScreen
 import io.github.tincr.ui.JoinStep
 import io.github.tincr.ui.Link
+import io.github.tincr.ui.LogScreen
 import io.github.tincr.ui.MainScreen
 import io.github.tincr.ui.Notice
 import io.github.tincr.ui.OnboardingScreen
+import io.github.tincr.ui.ScanScreen
 import io.github.tincr.ui.Tab
 import io.github.tincr.ui.TincrTheme
 import kotlinx.coroutines.Dispatchers
@@ -41,6 +41,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 private const val LINK = "link"
+private const val SCANNING = "scanning"
 
 class MainActivity : ComponentActivity() {
     // Answered in onResume, which follows: until then the app may still
@@ -53,16 +54,21 @@ class MainActivity : ComponentActivity() {
 
     private val joiner by lazy { Joiner.get(this) }
     private var shown by mutableStateOf(false)
-    private val scan = registerForActivityResult(ScanContract()) { r ->
-        r.contents?.let(joiner::open)
-    }
+
+    // Here and not in App: a link from outside closes the scanner.
+    private var scanning by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         setContent { TincrTheme { App() } }
         HostsJob.schedule(this)
-        if (savedInstanceState == null) handle(intent)
-        else savedInstanceState.getString(LINK)?.let(joiner::restore)
+        if (savedInstanceState == null) {
+            handle(intent)
+        } else {
+            scanning = savedInstanceState.getBoolean(SCANNING)
+            savedInstanceState.getString(LINK)?.let(joiner::restore)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -72,13 +78,17 @@ class MainActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        outState.putBoolean(SCANNING, scanning)
         joiner.state.value.let { if (it.open && !it.joined) outState.putString(LINK, it.link) }
     }
 
     private fun handle(intent: Intent) {
         // The list of recent apps sends the first intent once more.
         if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
-        intent.data?.takeIf { it.scheme == "tinc" }?.let { joiner.open(it.toString()) }
+        intent.data?.takeIf { it.scheme == "tinc" }?.let {
+            scanning = false
+            joiner.open(it.toString())
+        }
     }
 
     override fun onResume() {
@@ -103,15 +113,15 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun App() {
-        var tab by remember { mutableStateOf(Tab.Home) }
-        var advanced by remember { mutableStateOf(false) }
+        var tab by rememberSaveable { mutableStateOf(Tab.Home) }
+        var advanced by rememberSaveable { mutableStateOf(false) }
         var log by remember { mutableStateOf("") }
         val status by TincrVpnService.status.collectAsState()
         var nodes by remember { mutableStateOf(emptyMap<String, Boolean>()) }
         val join by joiner.state.collectAsState()
         var cameraDenied by rememberSaveable { mutableStateOf(false) }
         val camera = rememberLauncherForActivityResult(RequestPermission()) { granted ->
-            if (granted) scanQr() else cameraDenied = true
+            if (granted) scanning = true else cameraDenied = true
         }
         // Every request makes tincd run, so ask only while someone looks
         // and the answer can change.
@@ -134,6 +144,26 @@ class MainActivity : ComponentActivity() {
             val back = { if (join.step == JoinStep.IDLE) joiner.close() else joiner.cancel() }
             BackHandler(onBack = back)
             JoinScreen(join, onLink = joiner::edit, onJoin = joiner::start, onBack = back)
+            return
+        }
+        if (!join.joined && scanning) {
+            var wrongCode by remember { mutableStateOf(false) }
+            BackHandler { scanning = false }
+            ScanScreen(
+                wrongCode,
+                onCode = {
+                    wrongCode = Join.parseLink(it) == null
+                    if (!wrongCode) {
+                        scanning = false
+                        joiner.open(it)
+                    }
+                },
+                onLink = {
+                    scanning = false
+                    joiner.open()
+                },
+                onBack = { scanning = false },
+            )
             return
         }
         if (!join.joined) {
@@ -160,9 +190,10 @@ class MainActivity : ComponentActivity() {
         }
         if (advanced) {
             BackHandler { advanced = false }
-            AdvancedScreen(log, onBack = { advanced = false })
+            LogScreen(log, onBack = { advanced = false })
             return
         }
+        BackHandler(tab != Tab.Home) { tab = Tab.Home }
         MainScreen(
             state, tab, onTab = { tab = it },
             // Stopping shows as off, so a tap then means on.
@@ -185,7 +216,7 @@ class MainActivity : ComponentActivity() {
     private fun homeState(status: VpnStatus, nodes: Map<String, Boolean>): HomeState {
         val cfg = NetworkConfig.load(networkDir)
         val self = cfg.name
-        val devices = cfg.hosts.map { Device(it, "", online = nodes[it] == true, self = it == self) }
+        val devices = cfg.hosts.map { Device(it, online = nodes[it] == true, self = it == self) }
         val link = when (status.phase) {
             Phase.OFF, Phase.STOPPING -> Link.Off
             Phase.STARTING -> Link.Connecting
@@ -205,18 +236,11 @@ class MainActivity : ComponentActivity() {
         )
     }
 
-    private fun scanQr() {
-        scan.launch(
-            ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-                .setPrompt("Scan the invitation code").setBeepEnabled(false).setOrientationLocked(false),
-        )
-    }
-
     private fun sendHelpReport(log: String) {
         val send = Intent(Intent.ACTION_SEND).setType("text/plain")
             .putExtra(Intent.EXTRA_SUBJECT, "tincr help report")
             .putExtra(Intent.EXTRA_TEXT, log)
-        startActivity(Intent.createChooser(send, "Send help report"))
+        startActivity(Intent.createChooser(send, "Share help report"))
     }
 
     private fun stop() = tell(TincrVpnService.ACTION_STOP)
