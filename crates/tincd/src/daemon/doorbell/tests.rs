@@ -103,14 +103,22 @@ fn hold_queue_is_bounded_per_sleeper() {
 }
 
 #[test]
-fn interval_is_optional_and_clamped() {
-    assert_eq!(parse_interval(b"66").unwrap(), KEEPALIVE_DEFAULT);
-    assert_eq!(parse_interval(b"66 300").unwrap(), 300);
-    assert_eq!(parse_interval(b"66 1").unwrap(), KEEPALIVE_MIN);
-    assert_eq!(parse_interval(b"66 0").unwrap(), KEEPALIVE_MIN);
-    assert_eq!(parse_interval(b"66 999999").unwrap(), KEEPALIVE_MAX);
-    assert!(parse_interval(b"66 soon").is_err());
-    assert!(parse_interval(b"66 -5").is_err());
+fn dormant_arguments() {
+    let interval = |body: &[u8]| parse_dormant(body).map(|(secs, _)| secs);
+    assert_eq!(interval(b"66").unwrap(), KEEPALIVE_DEFAULT);
+    assert_eq!(interval(b"66 300").unwrap(), 300);
+    assert_eq!(interval(b"66 1").unwrap(), KEEPALIVE_MIN);
+    assert_eq!(interval(b"66 0").unwrap(), KEEPALIVE_MIN);
+    assert_eq!(interval(b"66 999999").unwrap(), KEEPALIVE_MAX);
+    assert!(interval(b"66 soon").is_none());
+    assert!(interval(b"66 -5").is_none());
+
+    let (_, subnets) = parse_dormant(b"66 300 10.0.0.1 fd00::/64#5 10.0.0.1").unwrap();
+    let want = ["10.0.0.1/32#10", "fd00::/64#5"].map(|s| s.parse().unwrap());
+    assert_eq!(subnets, HashSet::from(want));
+    // One bad entry spoils the list.
+    assert!(parse_dormant(b"66 300 10.0.0.1 10.0.0.0/99").is_none());
+    assert!(parse_dormant(b"66 300 \xff").is_none());
 }
 
 /// The kernel takes the interval the sleeper asked for, then 5 probes

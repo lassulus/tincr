@@ -269,19 +269,19 @@ ends set it, because C tinc copies a peer's options into its own edge.
 
 | Message               | Direction       | Purpose                                              |
 | --------------------- | --------------- | ---------------------------------------------------- |
-| `DORMANT [SECS]` (66) | sleeper → relay | Keep this connection as my doorbell and probe it every `SECS` seconds (60 to 3600, default 540). Sent on an active connection, or right before the `ACK` of a new one. |
+| `DORMANT [SECS [SUBNET]...]` (66) | sleeper → relay | Keep this connection as my doorbell and probe it every `SECS` seconds (60 to 3600, default 540). `SUBNET`s are the sleeper's, up to 32, written as in `ADD_SUBNET`. They replace the earlier list. Sent on an active connection, or right before the `ACK` of a new one. |
 | `DORMANT 0 SECS`      | relay → sleeper | Held, with the interval the relay set.               |
 | `DORMANT 1`           | relay → sleeper | Refused.                                             |
 | `WAKE` (67)           | relay → sleeper | A packet for you is waiting. Repeated every 3 s. After 10 s without `AWAKE` the relay closes the connection. |
 | `AWAKE` (68)          | sleeper → relay | This is an ordinary meta connection again.           |
 
-While it holds a doorbell, the relay announces the sleeper's subnets as
+While it holds a doorbell, the relay announces the listed subnets as
 its own at weight + 1000.
 
 A sleeper checks its doorbell with an ordinary `PING` at 1.5 times the
 interval it asked for and expects the `PONG` within `PingTimeout`. It
-sends another right after `AWAKE`. To change the interval it sends
-`DORMANT` again on the held connection.
+sends another right after `AWAKE`. To change the interval or the
+subnets it sends `DORMANT` again on the held connection, with both.
 See [`design/ondemand.md`](design/ondemand.md).
 
 ## Data framing

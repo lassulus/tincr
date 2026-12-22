@@ -29,10 +29,7 @@ fn mesh(netns: NetNs, tmp: &TmpGuard, relays: usize, alice_conf: &str) -> Mesh {
     pair.alice = pair
         .alice
         .with_conf("OnDemand = yes\nIdleTimeout = 2\n")
-        .with_conf(alice_conf)
-        // A relay stands in for what its own hosts/alice grants her:
-        // she has gossiped nothing before she first wakes.
-        .with_host_conf("Subnet = 10.42.0.1/32\n");
+        .with_conf(alice_conf);
     let mut relays: Vec<Node> = (1..=relays)
         .map(|i| {
             let seed = 0xD0 + u8::try_from(i).unwrap();

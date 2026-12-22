@@ -30,6 +30,7 @@ const SECOND: Duration = Duration::from_secs(1);
 /// One meta connection to the relay, past the SPTPS handshake.
 struct Peer {
     name: String,
+    subnets: Vec<String>,
     stream: TcpStream,
     sptps: Sptps,
     pending: Vec<u8>,
@@ -75,6 +76,7 @@ impl Peer {
         }
         let mut peer = Self {
             name: me.name.clone(),
+            subnets: me.subnets.clone(),
             stream,
             sptps,
             pending: Vec::new(),
@@ -103,8 +105,12 @@ impl Peer {
 
     /// `DORMANT` right before our `ACK`, as a sleeper that dials for a
     /// doorbell sends them.
-    fn ask(&mut self, dormant: &str) {
-        self.send(&[dormant, ACK]);
+    fn ask(&mut self, secs: u32) {
+        self.send(&[&self.dormant(secs), ACK]);
+    }
+
+    fn dormant(&self, secs: u32) -> String {
+        format!("66 {secs} {}", self.subnets.join(" "))
     }
 
     /// Become an ordinary active peer: `ACK` plus the reverse edge a
@@ -212,11 +218,11 @@ impl Peer {
     }
 }
 
-/// A sleeper's identity. `subnets` go into the relay's `hosts/NAME`.
+/// A sleeper's identity. The relay learns `subnets` from `DORMANT`.
 fn sleeper(tmp: &TmpGuard, name: &str, seed: u8, subnets: &[&str]) -> Node {
     let mut node = Node::new(tmp.path(), name, seed);
     for subnet in subnets {
-        node = node.with_host_conf(&format!("Subnet = {subnet}\n"));
+        node = node.subnet(subnet);
     }
     node
 }
@@ -302,7 +308,7 @@ fn hold_announces_stand_in() {
     assert_ne!(rig.watcher.relay_options & OPTION_DOORBELL, 0);
 
     let mut a = Peer::dial(&rig.relay, &alice);
-    a.ask("66 300");
+    a.ask(300);
     assert_eq!(a.answer(), "66 0 300");
     rig.watcher.expect_subnet("10", "relay", "10.9.0.2#1010");
     assert!(rig.stands_in("10.9.0.2#1010"));
@@ -334,7 +340,7 @@ fn echoed_stand_in_is_not_withdrawn() {
     let alice = sleeper(&tmp, "alice", 0xA1, &["10.9.0.2/32"]);
     let mut rig = rig(&tmp, &[&alice], &[], "");
     let mut a = Peer::dial(&rig.relay, &alice);
-    a.ask("66 300");
+    a.ask(300);
     assert_eq!(a.answer(), "66 0 300");
     rig.watcher.expect_subnet("10", "relay", "10.9.0.2#1010");
 
@@ -351,37 +357,46 @@ fn echoed_stand_in_is_not_withdrawn() {
     rig.watcher.expect_subnet("11", "relay", "10.9.0.2");
 }
 
-/// Stand-ins follow the sleeper's subnets as gossip adds and removes
-/// them. What our own hosts/ file gives the sleeper stays.
+/// The relay stands in for what the last `DORMANT` lists and nothing
+/// else. Gossip on a doorbell is ignored. Only differences are announced.
 #[test]
-fn stand_in_follows_gossip() {
-    let tmp = TmpGuard::new("doorbell", "follow");
-    let alice = sleeper(&tmp, "alice", 0xA1, &["10.9.0.2/32"]);
+fn stand_ins_are_what_dormant_lists() {
+    let tmp = TmpGuard::new("doorbell", "list");
+    let alice = sleeper(&tmp, "alice", 0xA1, &["10.9.0.2/32", "10.9.0.3/32"]);
     let mut rig = rig(&tmp, &[&alice], &[], "");
     let mut a = Peer::dial(&rig.relay, &alice);
-    a.ask("66 300");
+    a.ask(300);
     assert_eq!(a.answer(), "66 0 300");
-    rig.watcher.expect_subnet("10", "relay", "10.9.0.2#1010");
+    let gossip = rig.watcher.lines(Duration::from_millis(300));
+    assert_eq!(gossip.len(), 2, "{gossip:?}");
+    assert!(rig.stands_in("10.9.0.2#1010") && rig.stands_in("10.9.0.3#1010"));
 
-    // What the sleeper claims on the doorbell itself is ignored.
     a.send(&["10 abababab alice 10.9.0.88/32#5"]);
-    let reply = rig.watcher.lines(Duration::from_millis(300));
-    assert_eq!(reply, Vec::<String>::new());
-    assert!(!rig.stands_in("10.9.0.88#1005"));
+    let gossip = rig.watcher.lines(Duration::from_millis(300));
+    assert_eq!(gossip, Vec::<String>::new());
 
-    rig.watcher.send(&["10 f0f0f0f0 alice 10.9.0.77/32#5"]);
-    rig.watcher.expect_subnet("10", "relay", "10.9.0.77#1005");
-    rig.watcher.send(&["11 f1f1f1f1 alice 10.9.0.77/32#5"]);
-    rig.watcher.expect_subnet("11", "relay", "10.9.0.77#1005");
-    assert!(!rig.stands_in("10.9.0.77#1005"));
+    a.send(&["66 300 10.9.0.3/32 10.9.0.4/32"]);
+    assert_eq!(a.answer(), "66 0 300");
+    let gossip = rig.watcher.lines(Duration::from_millis(300));
+    let changes: Vec<&str> = gossip
+        .iter()
+        .map(|l| l.split_once(" relay ").unwrap().1)
+        .collect();
+    assert_eq!(changes, ["10.9.0.4#1010", "10.9.0.2#1010"], "{gossip:?}");
+}
 
-    rig.watcher.send(&[
-        "10 f2f2f2f2 alice 10.9.0.2/32#10",
-        "11 f3f3f3f3 alice 10.9.0.2/32#10",
-    ]);
-    let reply = rig.watcher.lines(Duration::from_millis(300));
-    assert_eq!(reply, Vec::<String>::new());
+/// `StrictSubnets`: the relay's hosts/ file bounds what it stands in for.
+#[test]
+fn strict_relay_stands_in_for_granted_subnets_only() {
+    let tmp = TmpGuard::new("doorbell", "strict");
+    let alice = sleeper(&tmp, "alice", 0xA1, &["10.9.0.2/32", "10.9.0.3/32"])
+        .with_host_conf("Subnet = 10.9.0.2/32\n");
+    let rig = rig(&tmp, &[&alice], &[], "StrictSubnets = yes\n");
+    let mut a = Peer::dial(&rig.relay, &alice);
+    a.ask(300);
+    assert_eq!(a.answer(), "66 0 300");
     assert!(rig.stands_in("10.9.0.2#1010"));
+    assert!(!rig.stands_in("10.9.0.3#1010"));
 }
 
 /// `DORMANT` on an active connection parks it. The interval is
@@ -396,7 +411,7 @@ fn dormant_on_active_connection_and_interval() {
     a.activate();
     rig.relay.wait_for_peer("alice", true, 5 * SECOND);
 
-    a.send(&["66"]);
+    a.send(&[&a.dormant(540)]);
     assert_eq!(a.answer(), "66 0 540");
     assert!(rig.held("alice"));
     assert!(!has_active_peer(&rig.relay.ctl().dump(6), "alice"));
@@ -404,9 +419,9 @@ fn dormant_on_active_connection_and_interval() {
         .expect(|f| f[0] == "13" && f[2] == "relay" && f[3] == "alice");
     rig.watcher.expect_subnet("10", "relay", "10.9.0.2#1010");
 
-    a.send(&["66 30"]);
+    a.send(&[&a.dormant(30)]);
     assert_eq!(a.answer(), "66 0 60");
-    a.send(&["66 86400"]);
+    a.send(&[&a.dormant(86400)]);
     assert_eq!(a.answer(), "66 0 3600");
     assert!(rig.held("alice"));
 
@@ -433,7 +448,7 @@ fn switch_mode_relay_refuses() {
     assert_eq!(rig.watcher.relay_options & OPTION_DOORBELL, 0);
 
     let mut a = Peer::dial(&rig.relay, &alice);
-    a.ask("66 300");
+    a.ask(300);
     assert_eq!(a.answer(), "66 1");
     thread::sleep(Duration::from_millis(200));
     let status = rig.status("alice");
@@ -471,16 +486,16 @@ fn refuses_past_the_cap() {
     let mut held: Vec<Peer> = Vec::new();
     for node in &nodes[..100] {
         let mut p = Peer::dial(&rig.relay, node);
-        p.ask("66 600");
+        p.ask(600);
         assert_eq!(p.answer(), "66 0 600", "{}", node.name);
         held.push(p);
     }
     let mut last = Peer::dial(&rig.relay, &nodes[100]);
-    last.ask("66 600");
+    last.ask(600);
     assert_eq!(last.answer(), "66 1");
 
     let mut again = Peer::dial(&rig.relay, &nodes[0]);
-    again.ask("66 600");
+    again.ask(600);
     assert_eq!(again.answer(), "66 0 600");
     assert!(
         held[0].wait_closed(5 * SECOND),
@@ -512,7 +527,7 @@ fn full_relay_refuses_a_real_sleeper() {
     let mut held: Vec<Peer> = Vec::new();
     for node in &nodes {
         let mut p = Peer::dial(&rig.relay, node);
-        p.ask("66 600");
+        p.ask(600);
         assert_eq!(p.answer(), "66 0 600", "{}", node.name);
         held.push(p);
     }
@@ -532,6 +547,44 @@ fn full_relay_refuses_a_real_sleeper() {
         let parked = alice.log().contains("relay holds our doorbell");
         (parked && rig.held("alice")).then_some(())
     });
+}
+
+/// A relay that never heard of the sleeper, as after a restart, learns
+/// its subnets, and later a change to them, while it stays asleep.
+#[test]
+fn reload_of_a_sleeper_updates_the_relay() {
+    let tmp = TmpGuard::new("doorbell", "resubnet");
+    let mut alice = Node::new(tmp.path(), "alice", 0xA1)
+        .subnet("10.9.0.2/32")
+        .with_conf("OnDemand = yes\n");
+    let rig = rig(&tmp, &[&alice], &[], "");
+    alice.write_config(&rig.relay, true);
+    alice.start();
+    poll_until(10 * SECOND, || rig.stands_in("10.9.0.2#1010").then_some(()));
+
+    let host = alice.confbase.join("hosts/alice");
+    let conf = fs::read_to_string(&host).unwrap();
+    fs::write(&host, conf.replace("10.9.0.2", "10.9.0.3")).unwrap();
+    assert_eq!(alice.ctl().reload(), 0);
+    poll_until(5 * SECOND, || rig.stands_in("10.9.0.3#1010").then_some(()));
+    assert!(!rig.stands_in("10.9.0.2#1010"));
+
+    // More subnets than one request can hold, each as long as possible.
+    let long: Vec<String> = (10..50)
+        .map(|i| format!("Subnet = fdff:ffff:ffff:ffff:ffff:ffff:ffff:10{i}/128#-2147483648\n"))
+        .collect();
+    fs::write(&host, format!("{conf}{}", long.concat())).unwrap();
+    assert_eq!(alice.ctl().reload(), 0);
+    poll_until(5 * SECOND, || {
+        let rows = rig.relay.ctl().dump(5);
+        (rows
+            .iter()
+            .filter(|r| r.contains("#-2147482648 relay"))
+            .count()
+            == 31)
+            .then_some(())
+    });
+    assert!(!alice.log().contains("Waking up"), "{}", alice.log());
 }
 
 /// A relay known by host name only: the lookup's result is picked up
@@ -559,7 +612,7 @@ fn rings_on_unicast_only() {
     let alice = sleeper(&tmp, "alice", 0xA1, &["10.9.1.0/24"]);
     let rig = rig(&tmp, &[&alice], &[], "");
     let mut a = Peer::dial(&rig.relay, &alice);
-    a.ask("66 300");
+    a.ask(300);
     assert_eq!(a.answer(), "66 0 300");
 
     rig.send_to([224, 0, 0, 251], b"mdns");
@@ -587,7 +640,7 @@ fn awake_delivers_the_held_packet() {
     let alice = sleeper(&tmp, "alice", 0xA1, &["10.9.0.2/32"]);
     let mut rig = rig(&tmp, &[&alice], &[], "");
     let mut a = Peer::dial(&rig.relay, &alice);
-    a.ask("66 300");
+    a.ask(300);
     assert_eq!(a.answer(), "66 0 300");
 
     let packet = rig.send_to([10, 9, 0, 2], b"knock knock");
@@ -614,7 +667,7 @@ fn newer_connection_replaces_the_doorbell() {
     let alice = sleeper(&tmp, "alice", 0xA1, &["10.9.0.2/32"]);
     let mut rig = rig(&tmp, &[&alice], &[], "");
     let mut old = Peer::dial(&rig.relay, &alice);
-    old.ask("66 300");
+    old.ask(300);
     assert_eq!(old.answer(), "66 0 300");
     rig.watcher.expect_subnet("10", "relay", "10.9.0.2#1010");
 
@@ -628,7 +681,7 @@ fn newer_connection_replaces_the_doorbell() {
     assert!(is_wake(&old.expect(|_| true)));
 
     let mut new = Peer::dial(&rig.relay, &alice);
-    new.ask("66 120");
+    new.ask(120);
     assert_eq!(new.answer(), "66 0 120");
     assert!(is_wake(&new.expect(|_| true)), "not rung at once");
     assert!(old.wait_closed(5 * SECOND), "older doorbell stayed open");
@@ -646,7 +699,7 @@ fn active_connection_ends_the_doorbell() {
     let alice = sleeper(&tmp, "alice", 0xA1, &["10.9.0.2/32"]);
     let mut rig = rig(&tmp, &[&alice], &[], "");
     let mut old = Peer::dial(&rig.relay, &alice);
-    old.ask("66");
+    old.ask(540);
     assert_eq!(old.answer(), "66 0 540");
     rig.watcher.expect_subnet("10", "relay", "10.9.0.2#1010");
 
@@ -669,7 +722,7 @@ fn unanswered_wake_cuts_the_doorbell() {
     let alice = sleeper(&tmp, "alice", 0xA1, &["10.9.0.2/32"]);
     let mut rig = rig(&tmp, &[&alice], &[], "");
     let mut a = Peer::dial(&rig.relay, &alice);
-    a.ask("66 300");
+    a.ask(300);
     assert_eq!(a.answer(), "66 0 300");
 
     let rung = Instant::now();
@@ -704,11 +757,11 @@ fn two_sleepers_share_a_subnet() {
     let bob = sleeper(&tmp, "bob", 0xB1, &["10.9.0.2/32"]);
     let mut rig = rig(&tmp, &[&alice, &bob], &[], "");
     let mut b = Peer::dial(&rig.relay, &bob);
-    b.ask("66 300");
+    b.ask(300);
     assert_eq!(b.answer(), "66 0 300");
     rig.watcher.expect_subnet("10", "relay", "10.9.0.2#1010");
     let mut a = Peer::dial(&rig.relay, &alice);
-    a.ask("66 300");
+    a.ask(300);
     assert_eq!(a.answer(), "66 0 300");
     assert!(rig.held("alice") && rig.held("bob"));
     let gossip = rig.watcher.lines(Duration::from_millis(300));
@@ -754,12 +807,12 @@ fn refused_newer_connection_keeps_the_old() {
     );
 
     let mut direct = Peer::dial(&rig.relay, &alice);
-    direct.ask("66 300");
+    direct.ask(300);
     assert_eq!(direct.answer(), "66 0 300");
 
     let (stream, _) = listener.accept().expect("relay dials through the proxy");
     let mut proxied = Peer::handshake(&rig.relay, &alice, stream, Role::Responder);
-    proxied.ask("66 300");
+    proxied.ask(300);
     assert_eq!(proxied.answer(), "66 1");
     assert!(!direct.wait_closed(Duration::from_millis(500)));
     assert!(rig.held("alice"));

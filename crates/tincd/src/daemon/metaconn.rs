@@ -610,7 +610,7 @@ impl Daemon {
                         self.flush_graph_dirty();
                     }
                     let result = match req {
-                        // A dormant sleeper has nothing to tell the mesh.
+                        // A sleeper's subnets come with its `DORMANT`.
                         Request::AddSubnet
                         | Request::DelSubnet
                         | Request::AddEdge

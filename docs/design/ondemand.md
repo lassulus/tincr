@@ -64,7 +64,7 @@ The diagrams are animated and loop. The text adds what they leave out.
 
 | Request | Direction | Meaning |
 |---|---|---|
-| `DORMANT [SECONDS]` | sleeper to relay | Hold this connection as my doorbell and probe it every `SECONDS` (default 540). |
+| `DORMANT [SECONDS [SUBNET]...]` | sleeper to relay | Hold this connection as my doorbell, probe it every `SECONDS` (default 540) and stand in for these subnets. |
 | `DORMANT 0 SECONDS` | relay to sleeper | Held, with the interval the relay set. |
 | `DORMANT 1` | relay to sleeper | Refused. |
 | `WAKE` | relay to sleeper | A packet for you is waiting here. |
@@ -81,9 +81,13 @@ one answer.
 
 - A relay holds up to 100 sleepers and refuses a connection it cannot
   probe with TCP keepalive.
-- The relay stands in for the subnets the mesh attributes to the
-  sleeper and for the `Subnet` lines of its own `hosts/SLEEPER`.
-  Gossip from the sleeper on the doorbell is ignored.
+- The relay stands in for exactly the subnets the last `DORMANT` lists,
+  so a relay that just restarted knows them too. A sleeper whose
+  `Subnet` lines change on a reload sends `DORMANT` again.
+- With `StrictSubnets` on the relay, only subnets in its own
+  `hosts/SLEEPER` count.
+- One `DORMANT` lists up to 32 subnets. A sleeper that has more is
+  reachable at the first 32 while it sleeps, and logs an error.
 - A third node with `StrictSubnets` accepts a stand-in only if its own
   `hosts/RELAY` lists it.
 - The relay stands in until the sleeper is reachable in its graph, so

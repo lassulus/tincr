@@ -653,6 +653,7 @@ impl Daemon {
         let new_subnets = parse_subnets_from_config(&config, &self.name);
         let diff = reload::diff_subnets(&self.config_subnets, &new_subnets);
         self.config_subnets.clone_from(&new_subnets);
+        let subnets_changed = !diff.added.is_empty() || !diff.removed.is_empty();
 
         // removed → send DEL, subnet-down, del
         let myname = self.name.clone();
@@ -745,7 +746,7 @@ impl Daemon {
             // The removed slot may have been the only connection.
             self.ondemand_conn_lost();
             self.ondemand_reloaded();
-            self.sleeper_reloaded();
+            self.sleeper_reloaded(subnets_changed);
         }
 
         // host file mtime check. Plus a changed key, which a pinned
