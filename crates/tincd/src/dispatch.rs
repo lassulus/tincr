@@ -18,7 +18,6 @@ use crate::keys::read_ecdsa_public_key;
 use std::fmt;
 use std::net::IpAddr;
 use std::str;
-use std::time::Duration;
 use subtle::ConstantTimeEq;
 use tinc_conf::HostDirs;
 
@@ -401,7 +400,6 @@ pub(crate) fn handle_id(
     conn: &mut Connection,
     line: &[u8],
     ctx: &IdCtx<'_>,
-    now: Instant,
     rng: &mut impl rand_core::CryptoRng,
 ) -> Result<IdOk, DispatchError> {
     let (name_tok, major, minor) = parse_id_line(line)?;
@@ -419,7 +417,7 @@ pub(crate) fn handle_id(
                 conn.hostname
             )));
         }
-        return id_control(conn, cookie, ctx, now);
+        return id_control(conn, cookie, ctx);
     }
     if let Some(throwaway_b64) = name_tok.strip_prefix(b"?") {
         // Invitations are accept-side only; an outgoing ConnectTo peer
@@ -581,7 +579,6 @@ fn id_control(
     conn: &mut Connection,
     cookie: &[u8],
     ctx: &IdCtx<'_>,
-    now: Instant,
 ) -> Result<IdOk, DispatchError> {
     if cookie.ct_eq(ctx.cookie.as_bytes()).unwrap_u8() == 0 {
         return Err(DispatchError::BadId("cookie mismatch".into()));
@@ -589,9 +586,6 @@ fn id_control(
 
     conn.control = true;
     conn.allow_request = Some(Request::Control);
-    // Push last_ping_time an hour ahead so the ping sweep skips
-    // control connections.
-    conn.last_ping_time = now + Duration::from_hours(1);
     conn.name = "<control>".to_string();
 
     let needs_write = conn.send(format_args!(

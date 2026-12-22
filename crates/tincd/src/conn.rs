@@ -193,8 +193,7 @@ pub(crate) struct Connection {
     pub name: String,
     /// Set at accept; never changes.
     pub hostname: String,
-    /// Activity stamp for the idle sweep. Control conns get +1h,
-    /// refreshed on stream writes.
+    /// Activity stamp for the ping sweep, which skips control conns.
     pub last_ping_time: Instant,
     /// `outbuf`'s drained count at the last check, and when the queue
     /// was last empty or moved.

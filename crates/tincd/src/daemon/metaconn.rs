@@ -7,7 +7,6 @@ use std::io;
 use std::net::SocketAddr;
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::Path;
-use std::time::Duration;
 use std::time::SystemTime;
 
 use crate::conn::{Connection, Doorbell, FeedResult, SptpsEvent};
@@ -225,8 +224,7 @@ impl Daemon {
             invitation_key: self.invitation_key.as_ref(),
             global_pmtu: self.settings.global_pmtu,
         };
-        let now = self.timers.now();
-        let id_result = handle_id(conn, line, &ctx, now, &mut os_rng());
+        let id_result = handle_id(conn, line, &ctx, &mut os_rng());
 
         let (needs_write, init, is_invite) = match id_result {
             Ok(IdOk::Control { needs_write }) => return Some((DispatchResult::Ok, needs_write)),
@@ -307,10 +305,7 @@ impl Daemon {
     /// borrowed, drop it, then `ctl_send_dump`. Ack arms: do the
     /// side-effect, then `ctl_ack`.
     fn dispatch_control(&mut self, id: ConnId, line: &[u8]) -> (DispatchResult, bool) {
-        let now = self.timers.now();
         let conn = self.conn_mut(id);
-        // Refresh idle-reap window on any client activity.
-        conn.last_ping_time = now + Duration::from_hours(1);
         let (r, nw) = handle_control(conn, line);
         match r {
             DispatchResult::DumpSubnets => {
@@ -1087,7 +1082,6 @@ impl Daemon {
             // and the conn died in the same turn). Drop on the floor.
             return;
         }
-        let now = self.timers.now();
         let mut nw = false;
         for (level, msg) in &drained {
             for &(id, conn_level) in &log_conns {
@@ -1100,8 +1094,6 @@ impl Daemon {
                 let Some(conn) = self.conns.get_mut(id) else {
                     continue;
                 };
-                // Refresh idle-reap window while we're actively streaming.
-                conn.last_ping_time = now + Duration::from_hours(1);
                 // Header line; send() appends `\n`. Then raw body,
                 // no newline.
                 nw |= conn.send(format_args!(
