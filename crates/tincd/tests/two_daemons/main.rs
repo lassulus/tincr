@@ -14,6 +14,7 @@ mod dns;
 mod doorbell;
 mod proxy;
 mod purge;
+mod reconnect;
 mod reload;
 mod reqkey_race;
 mod script_latency;

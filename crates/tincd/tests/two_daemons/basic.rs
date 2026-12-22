@@ -2,7 +2,7 @@ use nix::sys::signal::Signal;
 use std::time::Duration;
 
 use super::common::node::has_active_peer;
-use super::common::{Node, node_reachable, wait_for_file};
+use super::common::{Node, backoffs, node_reachable, wait_for_file};
 use std::fs;
 use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt;
@@ -79,10 +79,7 @@ fn outgoing_retries_after_refused() {
     alice.wait_for_peer("bob", true, Duration::from_secs(15));
 
     let log = alice.stop();
-    assert!(
-        log.contains("Trying to re-establish outgoing connection in 5 seconds"),
-        "{log}"
-    );
+    assert!(matches!(backoffs(&log).first(), Some(3.7..=5.0)), "{log}");
     assert!(log.contains("Connected to bob"), "{log}");
 }
 

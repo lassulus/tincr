@@ -1025,6 +1025,7 @@ impl Daemon {
             // First SIGHUP compares against this. The delta to "end
             // of setup" is one event-loop turn (~ms).
             last_config_check: SystemTime::now(),
+            last_unroutable: None,
             ev,
             timers,
             signals,

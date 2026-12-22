@@ -1,3 +1,5 @@
+use super::intervals::{RETRY_SOON_SECS, RETRY_SOON_SLOTS, SLEEPTIME_MIN};
+use super::net::devio::DeviceIo;
 use super::ondemand::OnDemand;
 use super::{ConnId, Daemon, IoWhat, NodeState, TimerWhat};
 use crate::graph::NodeId;
@@ -20,6 +22,8 @@ use tinc_sptps::Role;
 
 use crate::event::Io;
 use nix::fcntl::{FcntlArg, OFlag, fcntl};
+use rand_core::Rng;
+use tinc_crypto::os_rng;
 use tinc_proto::msg::DelEdge;
 use tinc_proto::{AddrStr, Request};
 
@@ -32,6 +36,12 @@ use crate::outgoing;
 use crate::outgoing::resolve_config_addrs;
 use std::mem;
 use std::net::IpAddr;
+
+/// At most `secs`, but not the same for all nodes that lost one hub.
+fn jittered(secs: u32) -> Duration {
+    let random = f64::from(os_rng().next_u32()) / f64::from(u32::MAX);
+    Duration::from_secs(u64::from(secs)).mul_f64(0.25f64.mul_add(-random, 1.0))
+}
 
 impl Daemon {
     /// ACK handler, mutation half. Parse done by `proto::parse_ack`;
@@ -113,6 +123,7 @@ impl Daemon {
 
         let edge_addr = edge_addr.and_then(|a| self.underlay(a));
         let conn_addr = conn_addr.and_then(|a| self.underlay(a));
+        self.last_unroutable = None;
 
         // ACK reached — address worked. Pinned by tests/addrcache.rs.
         if let Some(oid) = conn_outgoing {
@@ -398,6 +409,9 @@ impl Daemon {
         }
         if was_active && conn_outgoing.is_some() && self.ondemand.is_some() {
             self.ondemand_conn_lost();
+        }
+        if was_active && self.cut_off() {
+            self.retry_soon();
         }
         if !is_control {
             self.sleeper_conn_closed(id, &conn_name, conn_outgoing.is_some(), path_dead);
@@ -821,19 +835,27 @@ impl Daemon {
         }
     }
 
-    /// Exponential backoff for outgoing retry. No jitter: loop tick
-    /// rate already desyncs identical-config daemons.
+    /// Wait longer after each failure.
     pub(super) fn retry_outgoing(&mut self, oid: OutgoingId) {
+        let mut longest = self.settings.maxtimeout;
+        if self.cut_off() {
+            // All slots together dial once per `PingInterval`, which costs
+            // no more than a working connection.
+            let slots = u32::try_from(self.outgoings.len()).unwrap_or(u32::MAX);
+            let each = self.settings.pinginterval.max(RETRY_SOON_SECS);
+            longest = longest.min(each.saturating_mul(slots));
+        }
         let Some(outgoing) = self.outgoings.get_mut(oid) else {
             return;
         };
-        let timeout = outgoing.bump_timeout(self.settings.maxtimeout);
+        let timeout = outgoing.bump_timeout(longest);
         // Reset here so next retry walks from top.
         outgoing.addr_cache.reset();
         let name = outgoing.node_name.clone();
+        let after = jittered(timeout);
         log::info!(target: "tincd::conn",
-                   "Trying to re-establish outgoing connection in {timeout} seconds");
-        let after = Duration::from_secs(u64::from(timeout));
+                   "Trying to re-establish outgoing connection in {:.1} seconds",
+                   after.as_secs_f64());
         outgoing.state =
             OutState::Backoff(self.timers.add_after(TimerWhat::RetryOutgoing(oid), after));
 
@@ -855,6 +877,39 @@ impl Daemon {
             .is_some_and(|o| o.origin == OutOrigin::AutoShortcut)
         {
             self.maybe_start_punch(&name);
+        }
+    }
+
+    /// No meta connection is left. Not while another node uses our name:
+    /// then `on_periodic_tick` wants us to stay away.
+    fn cut_off(&self) -> bool {
+        self.sleeptime == SLEEPTIME_MIN && !self.conns.values().any(|c| c.active)
+    }
+
+    /// Dial some waiting slots soon after their last round, `ConnectTo`
+    /// first, then those with the fewest failures. Not all: `AutoConnect`
+    /// may have made one for every node of the mesh.
+    fn retry_soon(&mut self) {
+        let mut slots: Vec<_> = self.outgoings.values().collect();
+        slots.sort_by_key(|o| (o.origin != OutOrigin::ConfigConnectTo, o.timeout));
+        for o in slots.into_iter().take(RETRY_SOON_SLOTS) {
+            if let OutState::Backoff(timer) = &o.state {
+                self.timers.shorten(timer, jittered(RETRY_SOON_SECS));
+            }
+        }
+    }
+
+    /// A local packet has no route: dial soon. Only after a quiet time, or
+    /// a program that keeps trying would make us dial all the time.
+    pub(in crate::daemon) fn unroutable(&mut self, frame: &[u8]) {
+        if !self.cut_off() || !DeviceIo::is_directed(frame, &self.subnets, self.dns.as_ref()) {
+            return;
+        }
+        let now = self.timers.now();
+        let quiet = Duration::from_secs(u64::from(self.settings.pinginterval));
+        let last = self.last_unroutable.replace(now);
+        if last.is_none_or(|last| now.saturating_duration_since(last) >= quiet) {
+            self.retry_soon();
         }
     }
 

@@ -9,9 +9,7 @@ use std::time::Instant;
 #[macro_use]
 mod common;
 use common::node::Node;
-use common::refusing_port;
-
-const BACKOFF_5S: &str = "re-establish outgoing connection in 5 seconds";
+use common::{backoffs, refusing_port};
 
 /// testnode dialing a dead peer, already in its first 5s backoff. The
 /// socket keeps the dead port reserved. Linux refuses the connect at
@@ -24,7 +22,7 @@ fn node_in_backoff(dir: &Path) -> (Node, socket2::Socket) {
     node.write_config(&deadpeer, true);
     node.start();
     wait_log(&node, Duration::from_secs(5), |log| {
-        log.contains(BACKOFF_5S)
+        backoffs(log).len() == 1
     });
     (node, dead_socket)
 }
@@ -39,7 +37,7 @@ fn wait_log(node: &Node, timeout: Duration, done: impl Fn(&str) -> bool) {
 }
 
 /// Without retry the second dial would come after 5s; 2s proves the
-/// timer was reset (and its outcome lands within `PingTimeout`). The second backoff being 5s again (not 10s)
+/// timer was reset (and its outcome lands within `PingTimeout`). The second backoff being at most 5s again (not 10s)
 /// proves the accumulated backoff was zeroed too.
 #[test]
 fn sigalrm_retries_now() {
@@ -50,11 +48,11 @@ fn sigalrm_retries_now() {
         log.matches("Trying to connect to deadpeer").count() >= 2
     });
     wait_log(&node, Duration::from_secs(4), |log| {
-        log.matches(BACKOFF_5S).count() == 2
+        backoffs(log).len() == 2
     });
     let log = node.stop();
     assert!(log.contains("Got SIGALRM"), "{log}");
-    assert!(!log.contains("in 10 seconds"), "backoff not zeroed:\n{log}");
+    assert!(backoffs(&log)[1] <= 5.0, "backoff not zeroed:\n{log}");
 }
 
 #[test]

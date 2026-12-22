@@ -162,6 +162,18 @@ impl<W: Copy> Timers<W> {
         debug_assert!(prev.is_none(), "seq tiebreak collided — impossible");
     }
 
+    /// Fire no later than `after` the last `set`.
+    pub(crate) fn shorten(&mut self, h: &TimerHandle, after: Duration) {
+        let armed = self.slots.get(h.idx).and_then(Option::as_ref);
+        if let Some(slot) = armed
+            && let Some((when, _)) = slot.at
+            && let Some(cut) = slot.interval.checked_sub(after)
+        {
+            let left = when.saturating_duration_since(self.now);
+            self.set(h, left.saturating_sub(cut));
+        }
+    }
+
     /// Stop every timer for which `runs` is false until [`Self::resume`].
     /// With none of the others armed, poll blocks without a timeout.
     pub(crate) fn suspend(&mut self, runs: fn(W) -> bool) {
@@ -375,6 +387,22 @@ mod tests {
         assert!(next > Duration::from_secs(3500));
         // BTreeMap should have exactly one entry.
         assert_eq!(t.by_deadline.len(), 1);
+    }
+
+    #[test]
+    fn shorten_counts_from_the_last_set() {
+        let secs = Duration::from_secs;
+        let mut t = Timers::new();
+        let a = t.add_after(What::Ping, secs(100));
+        let left = |t: &Timers<What>| t.next_timeout();
+        t.now += secs(10);
+        t.shorten(&a, secs(200));
+        assert_eq!(left(&t), Some(secs(90)));
+        t.shorten(&a, secs(30));
+        assert_eq!(left(&t), Some(secs(20)));
+        t.shorten(&a, secs(5));
+        t.now += secs(10);
+        assert_eq!(left(&t), Some(Duration::ZERO));
     }
 
     /// Sequence-number tiebreak: two timers set to the same offset in one tick
