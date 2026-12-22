@@ -13,7 +13,6 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.VpnService
-import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.ParcelFileDescriptor
@@ -37,8 +36,6 @@ data class VpnStatus(
     val phase: VpnCore.Phase = VpnCore.Phase.OFF,
     // Why the VPN went off by itself.
     val error: String? = null,
-    // Always-on with "Block connections without VPN".
-    val lockdown: Boolean = false,
 )
 
 // Turns what Android and tincd do into events for VpnCore and carries
@@ -202,11 +199,9 @@ class TincrVpnService : VpnService() {
                 need(locks.release(action.purpose, SystemClock.elapsedRealtime()))
             }
             is Action.Remember -> remember(this, action.enabled)
-            // Only a running service can ask about lockdown.
             is Action.Publish -> {
                 val up = action.phase == VpnCore.Phase.ON || action.phase == VpnCore.Phase.ASLEEP
-                val lockdown = up && Build.VERSION.SDK_INT >= 29 && isLockdownEnabled
-                published.value = VpnStatus(action.phase, action.error, lockdown)
+                published.value = VpnStatus(action.phase, action.error)
                 if (up) getSystemService(NotificationManager::class.java).notify(1, notification())
             }
             Action.Finish -> {

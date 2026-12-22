@@ -125,6 +125,8 @@ class MainActivity : ComponentActivity() {
         // Another network starts at home.
         LaunchedEffect(join.open) { if (join.open) page = Page.MAIN }
         val status by TincrVpnService.status.collectAsState()
+        // Read again when the user comes back from the VPN settings.
+        val lockdown = remember(shown) { isLockdown(this) }
         // Read again whenever a join or leaving ends. What we know about one
         // network says nothing about the next.
         val config = remember(join.joined, join.step) { NetworkConfig.load(networkDir) }
@@ -224,9 +226,11 @@ class MainActivity : ComponentActivity() {
         when (if (join.step == JoinStep.LEAVING) Page.SETTINGS else page) {
             Page.MAIN -> {
                 BackHandler(tab != Tab.Home) { tab = Tab.Home }
+                val whyOff = (refusal ?: status.error?.let(Notice::stopped)).takeIf { status.phase == Phase.OFF }
                 val notice = when {
-                    status.lockdown -> Notice.Lockdown
-                    status.phase == Phase.OFF -> refusal ?: status.error?.let(Notice::stopped)
+                    whyOff != null -> whyOff
+                    lockdown -> Notice.Lockdown
+                    status.phase == Phase.OFF -> null
                     !online -> Notice.NoInternet
                     unreachable -> Notice.Unreachable
                     else -> null

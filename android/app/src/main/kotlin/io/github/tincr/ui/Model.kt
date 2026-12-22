@@ -23,9 +23,9 @@ data class Notice(
         )
 
         // Always-on VPN with "Block connections without VPN". The app
-        // only routes the mesh, so Android drops everything else.
+        // only routes the mesh, so on or off there is no internet.
         val Lockdown = Notice(
-            "The rest of the internet is blocked",
+            "Android blocks the internet",
             "Open the VPN settings and turn off “Block connections without VPN”.",
             vpnSettings = true,
         )
