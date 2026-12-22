@@ -248,40 +248,20 @@ pub(crate) fn finalize(
             return Err(ServeError::KeyChanged(name.to_owned()));
         }
         let old = fs::read_to_string(hosts.file(name)).map_err(io_err(&hosts.file(name)))?;
-        write_replaced(&host_path, &old, pubkey_b64)?;
+        write_host_file(&host_path, &replace_key(&old, pubkey_b64))?;
         return Ok(host_path);
     }
     if hosts.exists(name) {
         return Err(ServeError::HostFileExists(hosts.file(name)));
     }
 
-    // :128-134. C: access() then fopen("w") — TOCTOU. We: O_CREAT|O_EXCL.
-    let mut f = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .custom_flags(nix::fcntl::OFlag::O_NOFOLLOW.bits())
-        .open(&host_path)
-        .map_err(|e| {
-            if e.kind() == ErrorKind::AlreadyExists {
-                ServeError::HostFileExists(host_path.clone())
-            } else {
-                ServeError::Io {
-                    path: host_path.clone(),
-                    err: e,
-                }
-            }
-        })?;
-
-    // :140
-    writeln!(f, "Ed25519PublicKey = {pubkey_b64}").map_err(io_err(&host_path))?;
-
+    write_host_file(&host_path, &format!("Ed25519PublicKey = {pubkey_b64}\n"))?;
     Ok(host_path)
 }
 
-/// Writes `old` with every Ed25519 public key form removed and the new
-/// key appended. Goes through tmp + rename so a reader never sees half a
-/// file.
-fn write_replaced(host_path: &Path, old: &str, pubkey_b64: &str) -> Result<(), ServeError> {
+/// `old` with every Ed25519 public key form removed and the new key
+/// appended.
+fn replace_key(old: &str, pubkey_b64: &str) -> String {
     let mut out = String::with_capacity(old.len() + 64);
     let mut in_pem = false;
     for line in old.lines() {
@@ -305,7 +285,12 @@ fn write_replaced(host_path: &Path, old: &str, pubkey_b64: &str) -> Result<(), S
     out.push_str("Ed25519PublicKey = ");
     out.push_str(pubkey_b64);
     out.push('\n');
+    out
+}
 
+/// A crash leaves the old file or none, never a part. An empty one would
+/// block the name for every later invitation.
+fn write_host_file(host_path: &Path, contents: &str) -> Result<(), ServeError> {
     let tmp = host_path.with_extension("tmp");
     let write = || -> io::Result<()> {
         let mut f = fs::OpenOptions::new()
@@ -314,7 +299,8 @@ fn write_replaced(host_path: &Path, old: &str, pubkey_b64: &str) -> Result<(), S
             .truncate(true)
             .custom_flags(nix::fcntl::OFlag::O_NOFOLLOW.bits())
             .open(&tmp)?;
-        f.write_all(out.as_bytes())?;
+        f.write_all(contents.as_bytes())?;
+        f.sync_all()?;
         fs::rename(&tmp, host_path)
     };
     write().map_err(|err| {
