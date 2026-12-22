@@ -1,9 +1,9 @@
 pub(super) use super::ListenerSlot;
 
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 use std::net::{SocketAddr, SocketAddrV4, SocketAddrV6};
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
-use nix::sys::socket::MultiHeaders;
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 use nix::sys::socket::SockaddrStorage;
 
 mod device;
@@ -31,14 +31,10 @@ pub(super) const PUNT_DRAIN_CAP: usize = 64;
 /// decrypt fails (same outcome as the old stack buf).
 pub(super) const UDP_RX_BUFSZ: usize = 2048;
 
-/// Persistent `recvmmsg`/`recvmsg_x` state. Heap-once, reuse-forever.
 pub(crate) struct UdpRxBatch {
     /// 64 × 2KB packet buffers. Boxed so `Option<UdpRxBatch>` is
     /// `mem::take`-cheap (one ptr, not 128KB).
     bufs: Box<[[u8; UDP_RX_BUFSZ]; UDP_RX_BATCH]>,
-    /// nix's `mmsghdr` + `sockaddr_storage` arrays. Linux only.
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    headers: MultiHeaders<SockaddrStorage>,
     /// Darwin `recvmsg_x` scratch. See [`macos_rx`].
     #[cfg(target_os = "macos")]
     pub(super) x: macos_rx::Scratch,
@@ -63,8 +59,6 @@ impl UdpRxBatch {
             .expect("vec![_; 64].into_boxed_slice() has length 64");
         Self {
             bufs,
-            #[cfg(any(target_os = "linux", target_os = "android"))]
-            headers: MultiHeaders::preallocate(UDP_RX_BATCH, None),
             #[cfg(target_os = "macos")]
             x: macos_rx::Scratch::new(),
         }
@@ -73,6 +67,7 @@ impl UdpRxBatch {
 
 /// nix `SockaddrStorage` → std `SocketAddr`. nix has `From` impls
 /// for the v4/v6 views but not the union; do it by hand.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 pub(super) fn ss_to_std(ss: &SockaddrStorage) -> Option<SocketAddr> {
     if let Some(v4) = ss.as_sockaddr_in() {
         Some(SocketAddr::V4(SocketAddrV4::from(*v4)))

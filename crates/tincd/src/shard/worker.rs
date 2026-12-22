@@ -7,24 +7,19 @@
 
 #![cfg(target_os = "linux")]
 
-use std::net::SocketAddr;
-use std::os::fd::{AsFd, AsRawFd, OwnedFd};
+use std::os::fd::{AsFd, OwnedFd};
 use std::sync::PoisonError;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use nix::poll::{PollFd, PollFlags, PollTimeout};
-use nix::sys::socket::{MsgFlags, SockaddrStorage, recvmmsg};
 
 use super::punt::{PUNT_SLOT, PuntQueue};
 use super::{RxDstMemo, SealErr, TxSnapshot, rx_open, rx_probe, seal_super, tx_probe};
 use crate::daemon::net::helpers::gro_offer_or_write;
 use crate::egress::{TxBatch, UdpEgress};
-use crate::listen::unmap;
-use std::io::IoSliceMut;
+use crate::mmsg;
 use std::mem;
-use std::net::SocketAddrV4;
-use std::net::SocketAddrV6;
 use std::thread::Builder;
 use std::thread::JoinHandle;
 use tinc_device::{Device, DeviceArena, DrainResult, GroBucket, VirtioNetHdr, tso_split};
@@ -161,7 +156,11 @@ fn run(
 ) {
     let mut snap: Option<Arc<TxSnapshot>> = None;
     let mut seen_epoch = 0u64;
-    let mut bufs = vec![[0u8; PUNT_SLOT]; RX_BATCH];
+    #[expect(clippy::expect_used, reason = "the vec has RX_BATCH elements")]
+    let mut bufs: Box<[[u8; PUNT_SLOT]; RX_BATCH]> = vec![[0u8; PUNT_SLOT]; RX_BATCH]
+        .into_boxed_slice()
+        .try_into()
+        .expect("RX_BATCH buffers");
     let mut scratch: Vec<u8> = Vec::with_capacity(PUNT_SLOT);
     let mut gro_spare = GroBucket::new();
     let mut device_errors = 0u32;
@@ -364,37 +363,21 @@ fn rx_batch(
     gro: &mut Option<GroBucket>,
     snap: Option<&TxSnapshot>,
     punt: &PuntQueue,
-    bufs: &mut [[u8; PUNT_SLOT]],
+    bufs: &mut [[u8; PUNT_SLOT]; RX_BATCH],
     scratch: &mut Vec<u8>,
 ) -> bool {
-    let metas: Vec<(usize, Option<SocketAddr>)> = {
-        let mut iovs: Vec<[IoSliceMut<'_>; 1]> = bufs
-            .iter_mut()
-            .map(|b| [IoSliceMut::new(&mut b[..])])
-            .collect();
-        let mut data =
-            nix::sys::socket::MultiHeaders::<SockaddrStorage>::preallocate(RX_BATCH, None);
-        match recvmmsg(
-            udp.as_raw_fd(),
-            &mut data,
-            &mut iovs,
-            MsgFlags::MSG_DONTWAIT,
-            None,
-        ) {
-            Ok(msgs) => msgs
-                .map(|m| (m.bytes, m.address.as_ref().and_then(sockaddr_to_std)))
-                .collect(),
-            Err(nix::errno::Errno::EAGAIN) => return false,
-            Err(e) => {
-                log::warn!(target: "tincd::shard", "worker recvmmsg: {e}");
-                return false;
-            }
+    let mut metas = [(0, None); RX_BATCH];
+    let count = match mmsg::recv(udp.as_fd(), bufs, &mut metas) {
+        Ok(count) => count,
+        Err(e) => {
+            log::warn!(target: "tincd::shard", "worker recvmmsg: {e}");
+            return false;
         }
     };
     let mut punted = false;
     let mut memo = RxDstMemo::default();
-    for (buf, &(n, src)) in bufs.iter().zip(&metas) {
-        let Some(pkt) = buf.get(..n).filter(|p| !p.is_empty()) else {
+    for (buf, &(n, src)) in bufs.iter().zip(&metas).take(count) {
+        let Some(pkt) = buf.get(..usize::from(n)).filter(|p| !p.is_empty()) else {
             continue;
         };
         if let Some(s) = snap
@@ -409,21 +392,7 @@ fn rx_batch(
             continue;
         }
         let Some(src) = src else { continue };
-        punted |= punt.push(pkt, Some((unmap(src), sock)));
+        punted |= punt.push(pkt, Some((src, sock)));
     }
     punted
-}
-
-fn sockaddr_to_std(ss: &SockaddrStorage) -> Option<SocketAddr> {
-    if let Some(sin) = ss.as_sockaddr_in() {
-        return Some(SocketAddr::V4(SocketAddrV4::new(sin.ip(), sin.port())));
-    }
-    ss.as_sockaddr_in6().map(|sin6| {
-        SocketAddr::V6(SocketAddrV6::new(
-            sin6.ip(),
-            sin6.port(),
-            sin6.flowinfo(),
-            sin6.scope_id(),
-        ))
-    })
 }
