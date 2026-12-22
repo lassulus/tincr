@@ -15,6 +15,7 @@ use std::os::fd::AsFd;
 use std::time::{Duration, Instant};
 
 use rand_core::Rng;
+use tinc_conf::Config;
 use tinc_crypto::os_rng;
 
 use super::{Daemon, IoWhat};
@@ -83,10 +84,16 @@ fn question(msg: &[u8]) -> Option<&[u8]> {
     }
 }
 
+/// `DNSForward` in the configuration file.
+pub(super) fn configured(config: &Config) -> Vec<String> {
+    let values = config.lookup("DNSForward");
+    values.map(|e| e.get_str().to_owned()).collect()
+}
+
 impl DnsForward {
-    pub(super) fn new(configured: Vec<String>) -> Self {
+    pub(super) fn new(config: &Config) -> Self {
         Self {
-            configured,
+            configured: configured(config),
             ..Self::default()
         }
     }
