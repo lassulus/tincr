@@ -281,6 +281,10 @@ impl Daemon {
 
         // First time peer becomes reachable.
         self.run_graph_and_log();
+        // Already reachable over another path: no transition fired.
+        if self.graph.node(peer_id).is_some_and(|n| n.reachable) {
+            self.doorbell_reachable(&name);
+        }
 
         if self.ondemand.is_some() {
             self.ondemand_race_won(id);

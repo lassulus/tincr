@@ -396,9 +396,26 @@ impl Daemon {
         }
     }
 
-    /// `AWAKE`: the sleeper is back and the connection is an ordinary
-    /// meta connection again. Activate first and withdraw the stand-in
-    /// after, so third nodes always have a route.
+    /// `name` is reachable: withdraw the stand-in. Any earlier and third
+    /// nodes have no route until its edge arrives. A doorbell still held
+    /// is a stale connection.
+    pub(in crate::daemon) fn doorbell_reachable(&mut self, name: &str) {
+        let Some(conn) = self.doorbells.sleepers.get(name).map(|s| s.conn) else {
+            return;
+        };
+        if self
+            .conns
+            .get(conn)
+            .is_some_and(|c| c.doorbell == Doorbell::Held)
+        {
+            log::info!(target: LOG_TARGET, "{name} connected, dropping its old doorbell");
+            self.terminate(conn);
+        } else {
+            self.doorbell_closed(conn, name);
+        }
+    }
+
+    /// `AWAKE`: the connection is an ordinary meta connection again.
     pub(super) fn on_awake(&mut self, id: ConnId) -> bool {
         let now = self.timers.now();
         let conn = self.conn_mut(id);
@@ -413,9 +430,7 @@ impl Daemon {
             log::debug!(target: LOG_TARGET, "Clearing keepalive for {name}: {e}");
         }
         log::info!(target: LOG_TARGET, "{name} is awake");
-        let nw = self.activate(id);
-        self.doorbell_closed(id, &name);
-        nw
+        self.activate(id)
     }
 
     /// Gossip added `subnet` for `owner`: stand in for it too while we

@@ -86,6 +86,9 @@ one answer.
   Gossip from the sleeper on the doorbell is ignored.
 - A third node with `StrictSubnets` accepts a stand-in only if its own
   `hosts/RELAY` lists it.
+- The relay stands in until the sleeper is reachable in its graph, so
+  third nodes have a route at every moment. A doorbell it still holds
+  then, on another connection, is closed.
 
 ### Wake
 
