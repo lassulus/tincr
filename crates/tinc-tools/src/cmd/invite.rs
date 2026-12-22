@@ -53,6 +53,8 @@ use std::process::Command;
 use std::thread;
 use std::time::{Duration, SystemTime};
 
+use qrcode::render::unicode::Dense1x2;
+use qrcode::{EcLevel, QrCode};
 use rand_core::Rng;
 use tinc_conf::Config;
 use tinc_crypto::b64;
@@ -89,6 +91,9 @@ pub(crate) const EXPIRY: Duration = Duration::from_hours(168);
 pub(crate) const SEPARATOR: &str =
     "#---------------------------------------------------------------#";
 const _: () = assert!(SEPARATOR.len() == 65);
+
+/// Makes an invitation URL a link that phones open with the app.
+pub(crate) const LINK_PREFIX: &str = "tinc://join/";
 
 /// `cmd_invite` returns the URL (so the binary can `println!` it) and a
 /// flag for "key was freshly generated, daemon needs reload."
@@ -265,6 +270,25 @@ pub fn invite(
     }
 
     Ok(InviteResult { url, key_is_new })
+}
+
+/// What a phone opens or scans. `tinc join` takes it too.
+#[must_use]
+pub fn app_link(url: &str) -> String {
+    format!("{LINK_PREFIX}{url}")
+}
+
+/// `data` as a QR code for terminals, `None` if it is too long. Black on
+/// white whatever the theme: many scanners cannot read inverted codes.
+#[must_use]
+pub fn qr_code(data: &str) -> Option<String> {
+    let code = QrCode::with_error_correction_level(data, EcLevel::L).ok()?;
+    let blocks = code.render::<Dense1x2>().build();
+    let lines: Vec<_> = blocks
+        .lines()
+        .map(|line| format!("\x1b[38;5;16;48;5;231m{line}\x1b[0m"))
+        .collect();
+    Some(lines.join("\n"))
 }
 
 /// Lines a hook appended after the original body belong to the invitee,

@@ -477,9 +477,8 @@ fn cmd_fsck(paths: &Paths, g: &Globals, args: &[String]) -> Result<(), CmdError>
     }
 }
 
-/// Prints the URL to stdout (the only thing on stdout, so
-/// `tinc invite alice | mail alice@example` works). Warnings to
-/// stderr.
+/// Prints the URL to stdout, and nothing else unless that is a terminal,
+/// so `tinc invite alice | mail alice@example` works. Warnings to stderr.
 fn cmd_invite(paths: &Paths, g: &Globals, args: &[String]) -> Result<(), CmdError> {
     let mut replace = false;
     let mut env = Vec::new();
@@ -530,6 +529,13 @@ fn cmd_invite(paths: &Paths, g: &Globals, args: &[String]) -> Result<(), CmdErro
 
     // The URL is the secret. stdout only.
     println!("{}", *r.url);
+    if io::stdout().is_terminal() {
+        let link = cmd::invite::app_link(&r.url);
+        println!("\nOn a phone, open {link}");
+        if let Some(code) = cmd::invite::qr_code(&link) {
+            println!("or scan this with the tincr app:\n\n{code}");
+        }
+    }
     Ok(())
 }
 

@@ -34,6 +34,8 @@ fn url_ok() {
             ("[::1]:655/",          "::1",          "655"),
             // IPv6 no port
             ("[fe80::1]/",          "fe80::1",      "655"),
+            // the link for phones
+            ("tinc://join/[::1]:1234/", "::1",      "1234"),
         ];
     for (prefix, host, port) in cases {
         let url = format!("{prefix}{slug}");

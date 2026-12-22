@@ -3,6 +3,8 @@
 use tinc_crypto::invite::{COOKIE_LEN, SLUG_LEN, parse_slug};
 use zeroize::Zeroizing;
 
+use crate::cmd::invite::LINK_PREFIX;
+
 /// `host[:port]/slug`, parsed.
 ///
 /// `[derive(Debug)]` deliberately omitted — `Debug` would print the
@@ -19,12 +21,13 @@ pub struct ParsedUrl {
     pub cookie: Zeroizing<[u8; COOKIE_LEN]>,
 }
 
-/// Parse `host[:port]/SLUG` or `[v6][:port]/SLUG`; port defaults to `655`, slug
+/// Parse `host[:port]/SLUG` or `[v6][:port]/SLUG`, also as a phone link; port defaults to `655`, slug
 /// is exactly 48 b64-url chars. `None` on any garbage (caller reports an
 /// invalid URL). Host and port aren't validated further; connect will fail more
 /// descriptively.
 #[must_use]
 pub fn parse_url(url: &str) -> Option<ParsedUrl> {
+    let url = url.strip_prefix(LINK_PREFIX).unwrap_or(url);
     let slash = url.find('/')?;
     let (addr_part, slug_with_slash) = url.split_at(slash);
     let slug = &slug_with_slash[1..]; // skip '/'
