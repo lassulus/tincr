@@ -8,9 +8,6 @@ use std::time::{Duration, Instant};
 
 use super::common::{KillOnDrop, TmpGuard, node_status, poll_until, try_poll};
 use super::rig::{NetNs, Node, TunPair, enter_netns, iptables};
-use std::panic;
-use std::panic::AssertUnwindSafe;
-use std::thread;
 
 struct Mesh {
     pair: TunPair,
@@ -95,23 +92,17 @@ impl Mesh {
         })
     }
 
-    /// ~100 KiB/s alice→bob, above the 32 KiB/s relay threshold.
-    fn flood(extra: &[&str]) -> KillOnDrop {
-        KillOnDrop(
+    /// Flood until alice dials bob directly (≤ 6 ticks × 5s).
+    fn flood_until_shortcut(&self) -> bool {
+        // ~100 KiB/s alice→bob, above the 32 KiB/s relay threshold.
+        let _flood = KillOnDrop(
             Command::new("ping")
-                .args(["-i", "0.01", "-s", "1000", "-q"])
-                .args(extra)
-                .arg("10.42.0.2")
+                .args(["-i", "0.01", "-s", "1000", "-q", "10.42.0.2"])
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn()
                 .expect("spawn ping flood"),
-        )
-    }
-
-    /// Flood until alice dials bob directly (≤ 6 ticks × 5s).
-    fn flood_until_shortcut(&self) -> bool {
-        let _flood = Self::flood(&[]);
+        );
         try_poll(Duration::from_secs(30), || {
             self.alice_connected_to_bob().then_some(())
         })
@@ -126,11 +117,11 @@ impl Mesh {
     }
 }
 
-/// Relayed load makes alice open a direct connection; once idle (after
-/// the 60s minimum hold plus rate decay) she drops it again.
+/// Relayed load makes alice open a direct connection. She keeps it
+/// through a pause in the load and drops it once it stays idle.
 #[test]
-fn autoconnect_shortcut_promotes_hot_relay() {
-    let Some(netns) = enter_netns("autoconnect_shortcut::autoconnect_shortcut_promotes_hot_relay")
+fn hot_relay_gets_shortcut_until_idle() {
+    let Some(netns) = enter_netns("autoconnect_shortcut::hot_relay_gets_shortcut_until_idle")
     else {
         return;
     };
@@ -143,46 +134,23 @@ fn autoconnect_shortcut_promotes_hot_relay() {
         "shortcut not added\n{}",
         mesh.finish()
     );
-    let dropped = panic::catch_unwind(AssertUnwindSafe(|| {
-        poll_until(Duration::from_secs(90), || {
-            (!mesh.alice_connected_to_bob()).then_some(())
-        });
-    }));
+    let idle_since = Instant::now();
+    let dropped = try_poll(Duration::from_secs(90), || {
+        (!mesh.alice_connected_to_bob()).then(|| idle_since.elapsed())
+    });
     let alice_log = mesh.finish();
-    assert!(
-        dropped.is_ok(),
-        "shortcut not dropped after idle\n{alice_log}"
-    );
-}
-
-/// Regression: a 30s pause in the load (shorter than the minimum
-/// hold) must not drop and re-add the shortcut.
-#[test]
-fn shortcut_survives_traffic_gap() {
-    let Some(netns) = enter_netns("autoconnect_shortcut::shortcut_survives_traffic_gap") else {
-        return;
+    let Some(held) = dropped else {
+        panic!("shortcut not dropped after idle\n{alice_log}");
     };
-    let tmp = tmp!("ac-shortcut-gap");
-    let Some(mesh) = Mesh::start(netns, &tmp) else {
-        return;
-    };
+    // The minimum hold is 60s. Without it the drop comes after about 35s.
     assert!(
-        mesh.flood_until_shortcut(),
-        "shortcut not added\n{}",
-        mesh.finish()
+        held >= Duration::from_secs(55),
+        "shortcut dropped after {held:?}\n{alice_log}"
     );
-    let gap_start = Instant::now();
-    let mut flapped = false;
-    while gap_start.elapsed() < Duration::from_secs(30) && !flapped {
-        flapped = !mesh.alice_connected_to_bob();
-        thread::sleep(Duration::from_millis(500));
-    }
-    let _ = Mesh::flood(&["-w", "10"]).0.wait();
-    let alice_log = mesh.finish();
+    // A drop and redial between two polls only shows up in the log.
     let activations = alice_log
         .lines()
         .filter(|line| line.contains("Connection with bob") && line.contains("activated"))
         .count();
-    assert!(!flapped, "shortcut dropped during gap\n{alice_log}");
     assert_eq!(activations, 1, "{alice_log}");
 }
