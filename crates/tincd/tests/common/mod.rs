@@ -10,11 +10,10 @@
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::mem;
 use std::net::{TcpListener, TcpStream};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tinc_crypto::sign::SigningKey;
 use tinc_sptps::{Framing, Output, Role, Sptps};
@@ -32,7 +31,6 @@ use std::io::BufWriter;
 use std::net;
 use std::process::ExitStatus;
 use std::thread;
-use std::thread::JoinHandle;
 
 /// `tmp!("tag")`: a `TmpGuard` named after the calling module, short
 /// enough for macOS' 104-byte `sun_path`.
@@ -647,34 +645,19 @@ impl PeerFixture {
     }
 }
 
-/// `Child` plus a thread draining its stderr into memory. Without the
-/// drain a verbose daemon fills the 64 KiB pipe and blocks in
-/// `write(2)`, freezing its event loop. Kills and reaps on drop.
+/// `Child` with its stderr in a file: what it has logged can be read at
+/// once, and it never blocks on a full pipe. Kills and reaps on drop.
 pub struct ChildWithLog {
     pub child: Child,
-    log: Arc<Mutex<Vec<u8>>>,
-    drain: Option<JoinHandle<()>>,
+    log: fs::File,
 }
 
 impl ChildWithLog {
-    pub fn spawn(mut child: Child) -> Self {
-        let mut stderr = child.stderr.take().expect("stderr piped");
-        let log = Arc::new(Mutex::new(Vec::new()));
-        let log_writer = Arc::clone(&log);
-        let drain = thread::spawn(move || {
-            let mut buf = [0u8; 4096];
-            while let Ok(n) = stderr.read(&mut buf) {
-                if n == 0 {
-                    break;
-                }
-                log_writer.lock().unwrap().extend_from_slice(&buf[..n]);
-            }
-        });
-        Self {
-            child,
-            log,
-            drain: Some(drain),
-        }
+    pub fn spawn(cmd: &mut Command) -> Self {
+        let log = tempfile::tempfile().expect("log file");
+        cmd.stderr(log.try_clone().expect("dup log file"));
+        let child = cmd.spawn().unwrap_or_else(|e| panic!("{cmd:?}: {e}"));
+        Self { child, log }
     }
 
     pub fn pid(&self) -> u32 {
@@ -683,7 +666,11 @@ impl ChildWithLog {
 
     /// Stderr so far; child keeps running.
     pub fn log_snapshot(&self) -> String {
-        String::from_utf8_lossy(&self.log.lock().unwrap()).into_owned()
+        // Not `read`: the child writes at the offset we share with it.
+        let len = self.log.metadata().unwrap().len();
+        let mut buf = vec![0; usize::try_from(len).unwrap()];
+        self.log.read_exact_at(&mut buf, 0).unwrap();
+        String::from_utf8_lossy(&buf).into_owned()
     }
 
     /// Wait for the control socket. False once the child has exited, as
@@ -720,10 +707,6 @@ impl ChildWithLog {
     fn reap(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        let Some(drain) = self.drain.take() else {
-            return;
-        };
-        let _ = drain.join();
         // Every test that runs a daemon doubles as a "no panic on any
         // input it saw" check. A caught panic otherwise only shows up
         // as a vague exit or a timeout.

@@ -187,18 +187,14 @@ impl Gateway {
             ),
         )
         .unwrap();
-        // `-d` is foreground and chatty; ChildWithLog keeps the pipe
-        // drained so it doesn't block mid-response.
+        // `-d` is foreground.
         let mut upnpd = ChildWithLog::spawn(
             Command::new("ip")
                 .args(["netns", "exec", "gw", miniupnpd_bin, "-d", "-f"])
                 .arg(&conf)
                 .arg("-P")
                 .arg(tmp.join("miniupnpd.pid"))
-                .stdin(Stdio::null())
-                .stderr(Stdio::piped())
-                .spawn()
-                .expect("spawn miniupnpd"),
+                .stdin(Stdio::null()),
         );
         let ready_port = if natpmp { ":5351" } else { ":1900" };
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -266,10 +262,7 @@ fn start_alice(tmp: &Path, refresh_period: u32) -> ChildWithLog {
             .arg(tmp.join("alice.pid"))
             .arg("--socket")
             .arg(&socket)
-            .env("RUST_LOG", "tincd=debug,tincd::portmap=debug")
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("spawn tincd in netns"),
+            .env("RUST_LOG", "tincd=debug,tincd::portmap=debug"),
     );
     assert!(
         wait_for_file_with(&socket, Duration::from_secs(5)),
