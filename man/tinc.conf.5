@@ -247,95 +247,53 @@ For systems without split DNS such as Android, where the stub resolver
 receives every lookup.
 With several resolvers the first answer is used.
 .It Va OnDemand Li = yes | no Pq no Bq tincr extension
-Sleep while the VPN is unused.
-A sleeping daemon keeps one dormant meta connection, its doorbell, at a
-peer that stays awake, and one timer that checks it.
-Besides that check it causes no wakeups and sends no packets.
-Meant for phones.
-.Pp
-A unicast packet from the device for the VPN wakes the daemon.
-So does the peer that holds the doorbell, when a unicast packet for
-this node arrives there.
-The doorbell then is the meta connection again, without a new
-handshake.
-Without a doorbell the daemon dials all
-.Va ConnectTo
-peers at once and keeps the first to complete the handshake, usually
-the closest one.
-The others are closed, so all
-.Va ConnectTo
-peers must belong to the same connected mesh.
-If the kept connection fails, all are dialled again.
-Packets that have no route or tunnel key yet are held for up to 10
-seconds, so the first packet of a flow is delivered.
-Data still goes directly over UDP wherever possible.
+Sleep while the VPN is unused, to save the battery of a phone.
 .Pp
 After
 .Va IdleTimeout
-seconds without such traffic the daemon asks a peer it is connected to
-to hold its doorbell, closes every other meta connection and sleeps.
-If none of them can, it dials its
-.Va ConnectTo
-peers for one, and while none takes it tries again after 5 seconds,
-then less and less often down to every 5 minutes.
-Only tincr nodes in router mode without
-.Va OnDemand
-hold doorbells.
-Without a doorbell, traffic from other nodes towards a sleeping node
-does not wake it.
-While asleep the daemon refuses incoming meta connections.
-Besides the doorbell's timers only the systemd watchdog, if enabled,
-keeps running.
+seconds without traffic the daemon keeps a single idle connection to one
+of its peers.
+It wakes when the device sends a packet into the VPN, or when that peer
+has one for it.
+Packets are held for a few seconds meanwhile, so the first one is
+delivered, too.
 .Pp
-When the network changes,
+To stay reachable while it sleeps, the node needs a
+.Va ConnectTo
+peer that is always awake: a tincr node in router mode that forwards
+packets.
+With several, all must belong to the same connected mesh.
+.Pp
+Run
 .Ic tinc retry
-makes a sleeping daemon look for a doorbell on the new network.
-The old one stays in use until a new one is held.
+when the device changes to another network.
 The Android app does this by itself.
 .Pp
-A router-mode node without
 .Va OnDemand
-or
-.Va Forwarding Li = off
-can hold the doorbell of a sleeping node: a dormant meta connection
-over which it wakes the sleeper when a unicast packet for it arrives.
-While it holds one, it announces the sleeper's subnets as its own at
-weight + 1000, as
-.Ic tinc dump subnets
-shows, and the kernel probes the connection with TCP keepalive.
-A connection through
-.Va Proxy
-= exec cannot be probed and is refused as a doorbell.
-.Pp
-.Va OnDemand
-needs router mode on a TUN device.
-It is an error together with
+needs router mode on a TUN device, with
 .Va DeviceStandby
-or
-.Va UPnP ,
 and
-.Va Shards
-is forced to 1.
-Combine it with
+.Va UPnP
+turned off.
+It is best used with
 .Va AutoConnect
-= no.
+= no, and always runs with
+.Va Shards
+= 1.
 .It Va DoorbellKeepalive Li = Ar SECONDS Bq tincr extension
-Seconds between the probes that keep the doorbell of this
+How often the connection of a sleeping
 .Va OnDemand
-node open through NAT.
-The peer that holds the doorbell sends them and uses no less than 60
-and no more than 3600.
-This node checks the doorbell itself at 1.5 times the interval and
-looks for a new one when the check is not answered.
+node is used to keep it open through NAT, from 60 to 3600 seconds.
+A longer interval saves energy.
+If it is too long for the network, the connection breaks and the node is
+unreachable until its next check.
 .Pp
-Unset, the interval is learned for each network.
-It starts at 9 minutes, grows by half each time the doorbell passed
-three checks, up to 28 minutes, and shrinks when the first check at an
-interval finds the doorbell dead, down to 2 minutes.
-An interval that failed on a network is not tried there again.
-Set this where nothing tells the daemon about network changes and the
-energy matters: it takes such a change for a lost connection and ends
-up at a short interval.
+Unset, the daemon finds a good interval for each network by itself,
+between 2 and 28 minutes.
+This relies on
+.Ic tinc retry
+at every network change.
+Otherwise set the interval here, or the daemon settles on a short one.
 Read at startup only.
 .It Va NetworkId Li = Ar ID Bq tincr extension
 Id of the network the device is on when
