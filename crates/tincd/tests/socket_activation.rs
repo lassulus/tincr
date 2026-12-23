@@ -13,7 +13,7 @@ use std::time::Duration;
 
 #[macro_use]
 mod common;
-use common::{ChildWithLog, tincd_bin, wait_for_file, write_ed25519_privkey};
+use common::{ChildWithLog, tincd_bin, write_ed25519_privkey};
 
 fn activator() -> Option<PathBuf> {
     let bin = env::var_os("PATH")?
@@ -67,7 +67,7 @@ fn spawn_activated(activator: &Path, tmp: &common::TmpGuard) -> (ChildWithLog, u
             .spawn()
             .expect("spawn systemd-socket-activate");
         let mut child = ChildWithLog::spawn(child);
-        if wait_for_file(&socket) {
+        if child.wait_for_socket(&socket) {
             return (child, port);
         }
         if child.wait_exit(Duration::from_secs(1)).is_some()

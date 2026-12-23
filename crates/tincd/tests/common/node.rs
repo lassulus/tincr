@@ -24,8 +24,7 @@ use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use super::{
-    ChildWithLog, Ctl, SETTLE, pubkey_from_seed, read_tcp_addr, tincd_at, wait_for_file,
-    write_ed25519_privkey,
+    ChildWithLog, Ctl, SETTLE, pubkey_from_seed, read_tcp_addr, tincd_at, write_ed25519_privkey,
 };
 use std::fs;
 use std::process;
@@ -250,8 +249,8 @@ impl Node {
         }
         let _ = fs::remove_file(&self.socket);
         let _ = fs::remove_file(&self.pidfile);
-        let daemon = ChildWithLog::spawn(cmd.spawn().expect("spawn tincd"));
-        if !wait_for_file(&self.socket) {
+        let mut daemon = ChildWithLog::spawn(cmd.spawn().expect("spawn tincd"));
+        if !daemon.wait_for_socket(&self.socket) {
             return Err(daemon.kill_and_log());
         }
         let port = read_tcp_addr(&self.pidfile).port();

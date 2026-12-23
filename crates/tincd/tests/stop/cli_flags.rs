@@ -2,7 +2,7 @@ use std::ffi::OsStr;
 use std::process::{Command, Output, Stdio};
 
 use super::common::{
-    ChildWithLog, Node, read_cookie, read_tcp_addr, tincd_at, tincd_bin, tincd_cmd, wait_for_file,
+    ChildWithLog, Node, read_cookie, read_tcp_addr, tincd_at, tincd_bin, tincd_cmd,
     write_ed25519_privkey,
 };
 use super::testnode;
@@ -244,7 +244,7 @@ fn mlock_flag_locks_or_fails_loudly() {
         .spawn()
         .unwrap();
     let mut child = ChildWithLog::spawn(child);
-    let started = wait_for_file(&node.socket);
+    let started = child.wait_for_socket(&node.socket);
     let exited = child.child.try_wait().unwrap();
     let log = child.kill_and_log();
     if started {
