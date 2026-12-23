@@ -81,6 +81,22 @@ If `alice.mesh` does not open:
 - On a Wi-Fi without IPv6, Chrome does not find nodes that have only an
   IPv6 address. Give them an IPv4 address too.
 
+## Save battery
+
+To let the phone sleep while the VPN is unused, add two lines below `Subnet`
+in `invitation-created`:
+
+```
+OnDemand = yes
+AutoConnect = no
+```
+
+The phone stays reachable: the first packet from either side wakes it. This
+needs a tincr node, not a C tinc one, as the inviter. See `OnDemand` in
+tinc.conf(5).
+
+A phone that has already joined needs [a new invitation](#replace-a-phone).
+
 ## Replace a phone
 
 A new phone can take over the name and address of the old one. Do the same

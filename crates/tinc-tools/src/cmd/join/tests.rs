@@ -165,6 +165,21 @@ ConnectTo = alice
     assert!(host.contains("Ed25519PublicKey = "));
 }
 
+/// A phone app has no other way to turn on `OnDemand`.
+#[test]
+fn finalize_accepts_ondemand() {
+    let cd = ConfDir::bare();
+    let p = cd.paths().clone();
+
+    let blob = b"Name = phone\nConnectTo = alice\nAutoConnect = no\nOnDemand = yes\n";
+    finalize_join(blob, &p, false).unwrap();
+
+    assert_eq!(
+        fs::read_to_string(p.tinc_conf()).unwrap(),
+        "Name = phone\nConnectTo = alice\nAutoConnect = no\nOnDemand = yes\n"
+    );
+}
+
 /// `--force` accepts unsafe vars (with a warning, which we don't
 /// capture here — eprintln in lib code).
 #[test]

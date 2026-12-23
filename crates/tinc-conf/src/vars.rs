@@ -299,8 +299,9 @@ pub static VARS: &[Var] = &[
     // hosts/ is read-only.
     v("HostsOverlayDirectory", S),
     // OnDemand: dial only when the device has traffic; IdleTimeout
-    // puts it back to sleep.
-    v("OnDemand", S),
+    // puts it back to sleep. OnDemand is SAFE so that an invitation can
+    // turn it on for a phone.
+    v("OnDemand", S.union(F)),
     v("IdleTimeout", S),
     v("DoorbellKeepalive", S),
     v("NetworkId", S),
