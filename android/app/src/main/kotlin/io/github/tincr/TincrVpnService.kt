@@ -405,16 +405,18 @@ class TincrVpnService : VpnService() {
         return Notification.Builder(this, CHANNEL)
             .setContentTitle(NetworkConfig.load(dir).network ?: "tincr")
             .setContentText(
-                when (status.value.phase) {
-                    VpnCore.Phase.ON -> "The VPN is on"
-                    VpnCore.Phase.ASLEEP -> "Ready, saving battery"
-                    else -> "Starting…"
-                },
+                getString(
+                    when (status.value.phase) {
+                        VpnCore.Phase.ON -> R.string.vpn_on
+                        VpnCore.Phase.ASLEEP -> R.string.vpn_sleeping
+                        else -> R.string.vpn_starting
+                    },
+                ),
             )
             .setSmallIcon(R.drawable.ic_mesh)
             .setColor(getColor(R.color.icon_background))
             .setContentIntent(open)
-            .addAction(Notification.Action.Builder(null, "Turn off", stop).build())
+            .addAction(Notification.Action.Builder(null, getString(R.string.turn_off), stop).build())
             .setOngoing(true)
             .setShowWhen(false)
             .build()

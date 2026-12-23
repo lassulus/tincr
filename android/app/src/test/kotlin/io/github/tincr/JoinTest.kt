@@ -110,6 +110,6 @@ class JoinTest {
     @Test
     fun missingIfconfigIsRefused() {
         val e = assertThrows(JoinError::class.java) { Join.vpnConf(listOf("Name = phone")) }
-        assertEquals(JoinError.NO_ADDRESS, e.text)
+        assertEquals(R.string.join_no_address, e.text)
     }
 }

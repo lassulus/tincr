@@ -16,10 +16,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.tincr.R
 
 @Composable
 fun SettingsScreen(
@@ -33,22 +35,22 @@ fun SettingsScreen(
 ) {
     var ask by rememberSaveable { mutableStateOf(false) }
     ScrollPage(Modifier.fullScreen(), Arrangement.spacedBy(12.dp)) {
-        BackTitle("Settings", onBack)
+        BackTitle(stringResource(R.string.settings), onBack)
         Card {
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Fact("Network", state.network)
-                Fact("This device", state.device)
-                Fact("Address", state.addresses.joinToString("\n"))
-                Fact("Invited by", state.inviter)
+                Fact(stringResource(R.string.network), state.network)
+                Fact(stringResource(R.string.this_device), state.device)
+                Fact(stringResource(R.string.address), state.addresses.joinToString("\n"))
+                Fact(stringResource(R.string.invited_by), state.inviter)
             }
         }
-        Entry("Join another network", onJoinOther)
-        Entry("Log", onLog)
+        Entry(stringResource(R.string.join_another), onJoinOther)
+        Entry(stringResource(R.string.log), onLog)
         if (leaving) {
-            Muted("Leaving…")
+            Muted(stringResource(R.string.leaving))
         } else {
             TextButton({ ask = true }, Modifier.heightIn(min = 48.dp)) {
-                Text("Leave this network", color = palette.red, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Text(stringResource(R.string.leave_this), color = palette.red, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
             }
         }
         error?.let { ErrorText(it) }
@@ -77,10 +79,10 @@ private fun Entry(label: String, onClick: () -> Unit) {
 fun LeaveDialog(network: String, onLeave: () -> Unit, onDismiss: () -> Unit) {
     AlertDialog(
         onDismiss,
-        title = { Text("Leave $network?") },
-        text = { Text("The devices there can no longer be reached. To come back, you need a new invitation.") },
-        confirmButton = { TextButton(onLeave) { Text("Leave", color = palette.red) } },
-        dismissButton = { TextButton(onDismiss) { Text("Stay") } },
+        title = { Text(stringResource(R.string.leave_title, network)) },
+        text = { Text(stringResource(R.string.leave_hint)) },
+        confirmButton = { TextButton(onLeave) { Text(stringResource(R.string.leave), color = palette.red) } },
+        dismissButton = { TextButton(onDismiss) { Text(stringResource(R.string.stay)) } },
     )
 }
 
@@ -88,7 +90,7 @@ fun LeaveDialog(network: String, onLeave: () -> Unit, onDismiss: () -> Unit) {
 @Composable
 fun LogScreen(log: String, onBack: () -> Unit) {
     ScrollPage(Modifier.fullScreen()) {
-        BackTitle("Log", onBack)
+        BackTitle(stringResource(R.string.log), onBack)
         Spacer(Modifier.height(12.dp))
         SelectionContainer {
             Text(

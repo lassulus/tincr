@@ -72,7 +72,7 @@ class ScreenshotTest {
     @Test fun joinEmpty() = joinShot("1_join_empty", JoinState(open = true))
     @Test fun joinError() {
         val details = "Connecting to example.org port 655...\nCould not connect to 192.0.2.1:655: Connection refused (os error 111)"
-        joinShot("1_join_error", join.copy(error = JoinError(JoinError.UNREACHABLE, details)))
+        joinShot("1_join_error", join.copy(error = JoinError(R.string.join_unreachable, details)))
         compose.onNodeWithText("Details").performClick()
         compose.onRoot().captureRoboImage("build/outputs/roborazzi/1_join_error_details.png")
     }
@@ -100,8 +100,8 @@ class ScreenshotTest {
     @Test fun homeUnreachable() =
         shot("2_home_unreachable") { main(family.copy(link = Link.Connecting, notice = Notice.Unreachable), Tab.Home) }
     @Test fun homeLockdown() = shot("2_home_lockdown") { main(family.copy(notice = Notice.Lockdown), Tab.Home) }
-    @Test fun homeDenied() =
-        shot("2_home_denied") { main(family.copy(link = Link.Off, notice = Notice.Denied), Tab.Home) }
+    private val denied = family.copy(link = Link.Off, notice = Notice.Denied)
+    @Test fun homeDenied() = shot("2_home_denied") { main(denied, Tab.Home) }
     @Test fun homeStopped() = shot("2_home_stopped") {
         val notice = Notice.stopped("tincd exited (1): [ERROR tincd] Can't bind to 0.0.0.0 port 655")
         main(family.copy(link = Link.Off, notice = notice), Tab.Home)
@@ -115,7 +115,7 @@ class ScreenshotTest {
     @Test fun homeDark() = shot("6_dark_home") { main(family.copy(notice = Notice.Lockdown), Tab.Home) }
 
     @Config(qualifiers = "+night")
-    @Test fun joinDark() = joinShot("6_dark_join", join.copy(error = JoinError(JoinError.REFUSED, "x")))
+    @Test fun joinDark() = joinShot("6_dark_join", join.copy(error = JoinError(R.string.join_refused, "x")))
 
     @Config(qualifiers = "w852dp-h393dp-land")
     @Test fun homeLandscape() = shot("7_land_home") { main(family.copy(notice = Notice.Lockdown), Tab.Home) }
@@ -125,6 +125,21 @@ class ScreenshotTest {
 
     @Config(qualifiers = "w393dp-h400dp")
     @Test fun homeSplitScreen() = shot("7_split_home") { main(family, Tab.Home) }
+
+    @Config(qualifiers = "+de")
+    @Test fun homeGerman() = shot("9_de_home") { main(denied, Tab.Home) }
+
+    @Config(qualifiers = "+fr")
+    @Test fun homeFrench() = shot("9_fr_home") { main(denied, Tab.Home) }
+
+    @Config(qualifiers = "+es")
+    @Test fun homeSpanish() = shot("9_es_home") { main(denied, Tab.Home) }
+
+    @Config(qualifiers = "+it")
+    @Test fun homeItalian() = shot("9_it_home") { main(denied, Tab.Home) }
+
+    @Config(qualifiers = "+nl")
+    @Test fun homeDutch() = shot("9_nl_home") { main(denied, Tab.Home) }
 
     @Config(fontScale = 2f)
     @Test fun onboardingLargeFont() = shot("8_font_onboarding") { OnboardingScreen({}, {}) }

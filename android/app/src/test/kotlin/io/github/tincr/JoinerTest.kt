@@ -95,12 +95,12 @@ class JoinerTest {
 
     @Test
     fun statusTellsTheErrorsApart() {
-        assertEquals(JoinError.REFUSED, joiner("exit 3").fail().text)
-        assertEquals(JoinError.UNREACHABLE, joiner("exit 2").fail().text)
+        assertEquals(R.string.join_refused, joiner("exit 3").fail().text)
+        assertEquals(R.string.join_unreachable, joiner("exit 2").fail().text)
         online = false
-        assertEquals(JoinError.OFFLINE, joiner("exit 2").fail().text)
+        assertEquals(R.string.join_offline, joiner("exit 2").fail().text)
         val other = joiner("echo 'disk full' >&2; exit 1").fail()
-        assertEquals(JoinError.FAILED to "disk full", other.text to other.details)
+        assertEquals(R.string.join_failed to "disk full", other.text to other.details)
         val long = joiner("seq 100000 >&2; echo refused >&2; exit 3").fail().details
         assertTrue("${long.length}", long.length <= 4096 && long.endsWith("\nrefused"))
     }
@@ -135,7 +135,7 @@ class JoinerTest {
     fun theOldNetworkStaysUntilTheNewOneIsThere() {
         dir.mkdirs()
         File(dir, "tinc.conf").writeText("old")
-        assertEquals(JoinError.REFUSED, joiner("exit 3").fail().text)
+        assertEquals(R.string.join_refused, joiner("exit 3").fail().text)
         assertEquals("old", File(dir, "tinc.conf").readText())
         assertEquals(emptyList<String>(), stops)
 
@@ -158,7 +158,7 @@ class JoinerTest {
         File(folder.root, "default.old/x").mkdirs()
         j.leave()
         val end = j.await { it.step == JoinStep.IDLE }
-        assertEquals(true to JoinError.NOT_LEFT, end.joined to end.error?.text)
+        assertEquals(true to R.string.not_left, end.joined to end.error?.text)
     }
 
     @Test
@@ -166,7 +166,7 @@ class JoinerTest {
         dir.mkdirs()
         File(dir, "tinc.conf").writeText("old")
         whileStopped = { tmp.deleteRecursively() }
-        assertEquals(JoinError.FAILED, joiner(receive).fail().text)
+        assertEquals(R.string.join_failed, joiner(receive).fail().text)
         assertEquals("old", File(dir, "tinc.conf").readText())
     }
 
@@ -196,7 +196,7 @@ class JoinerTest {
     fun aCompleteJoinIsNotLostIfItCannotTakeItsPlace() {
         val j = joiner(receive)
         whileStopped = { throw IOException() }
-        assertEquals(JoinError.FAILED, j.fail().text)
+        assertEquals(R.string.join_failed, j.fail().text)
         whileStopped = {}
         File(folder.root, "tinc").writeText("#!/bin/sh\nexit 3")
         j.start()

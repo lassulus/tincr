@@ -207,7 +207,7 @@ class MainActivity : ComponentActivity() {
             )
         }
         val scan = { camera.launch(Manifest.permission.CAMERA) }
-        val network = config.network ?: "your network"
+        val network = config.network ?: getString(R.string.your_network)
         if (join.open && join.step != JoinStep.LEAVING) {
             val back = { if (join.step == JoinStep.IDLE) joiner.close() else joiner.cancel() }
             BackHandler(onBack = back)
@@ -239,7 +239,7 @@ class MainActivity : ComponentActivity() {
                     onToggle = {
                         if (status.phase == Phase.OFF || status.phase == Phase.STOPPING) prepareAndStart() else stop()
                     },
-                    onHelpReport = { sendHelpReport(refusal?.run { details.ifEmpty { title } } ?: status.error) },
+                    onHelpReport = { sendHelpReport(refusal?.details ?: status.error) },
                     onSettings = { page = Page.SETTINGS },
                     onVpnSettings = { startActivity(Intent(Settings.ACTION_VPN_SETTINGS)) },
                 )
@@ -249,7 +249,7 @@ class MainActivity : ComponentActivity() {
                 SettingsScreen(
                     SettingsState(
                         network, config.name.orEmpty(), config.addresses.map { it.address },
-                        config.inviter ?: "unknown", version(),
+                        config.inviter ?: getString(R.string.unknown), version(),
                     ),
                     leaving = join.step == JoinStep.LEAVING, error = join.error,
                     onJoinOther = { joiner.open() }, onLog = { page = Page.LOG },
@@ -279,9 +279,9 @@ class MainActivity : ComponentActivity() {
             VPN: ${TincrVpnService.status.value.phase}, ${error ?: "no error"}
         """.trimIndent() + "\n\n" + log
         val send = Intent(Intent.ACTION_SEND).setType("text/plain")
-            .putExtra(Intent.EXTRA_SUBJECT, "tincr help report")
+            .putExtra(Intent.EXTRA_SUBJECT, getString(R.string.report_subject))
             .putExtra(Intent.EXTRA_TEXT, report)
-        startActivity(Intent.createChooser(send, "Share help report"))
+        startActivity(Intent.createChooser(send, getString(R.string.share_report)))
     }
 
     private fun stop() = tell(TincrVpnService.ACTION_STOP)

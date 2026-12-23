@@ -33,6 +33,9 @@ android {
     // nativeLibraryDir needs extracted files (API 29 noexec).
     packaging.jniLibs.useLegacyPackaging = true
 
+    // Lets the user pick the app's language in the Android settings.
+    androidResources.generateLocaleConfig = true
+
     buildFeatures.compose = true
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

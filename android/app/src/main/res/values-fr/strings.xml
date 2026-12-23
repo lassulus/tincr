@@ -1,0 +1,103 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tab_home">Accueil</string>
+    <string name="devices">Appareils</string>
+    <string name="help">Aide</string>
+    <string name="settings">Paramètres</string>
+    <string name="back">Retour</string>
+    <string name="cancel">Annuler</string>
+    <string name="details">Détails</string>
+
+    <string name="connected">Connexion établie</string>
+    <string name="connecting">Connexion…</string>
+    <string name="sleeping">Prêt</string>
+    <string name="off">Déconnecté</string>
+    <string name="connected_all">Les autres appareils sont accessibles.</string>
+    <string name="connected_some">Les appareils en ligne sont accessibles.</string>
+    <string name="everything_else_works">Tout le reste fonctionne comme d’habitude.</string>
+    <string name="connecting_hint">Cela prend généralement quelques secondes.</string>
+    <string name="keeps_trying">tincr réessaie automatiquement.</string>
+    <string name="sleeping_hint">tincr économise la batterie. Les autres appareils sont accessibles dès que vous en avez besoin.</string>
+    <string name="off_hint">Appuyez sur le bouton pour vous connecter.</string>
+    <string name="devices_online">Appareils en ligne : %1$d sur %2$d</string>
+    <plurals name="device_count">
+        <item quantity="one">%d appareil</item>
+        <item quantity="other">%d appareils</item>
+    </plurals>
+    <string name="copy_hint">Appuyez sur un appareil pour copier son adresse.</string>
+    <string name="copied">%s copié</string>
+    <string name="this_device">Cet appareil</string>
+    <string name="online">en ligne</string>
+    <string name="offline">hors ligne</string>
+
+    <string name="help_text">Si quelque chose ne fonctionne pas, partagez un rapport de diagnostic avec la personne à l’origine de votre invitation. Il contient le journal de l’application, avec les noms et les adresses Internet des appareils de votre réseau.</string>
+    <string name="share_report">Partager un rapport</string>
+    <string name="report_subject">Rapport de diagnostic de tincr</string>
+
+    <string name="no_internet">Pas de connexion Internet</string>
+    <string name="no_internet_hint">Le réseau se reconnectera automatiquement dès que vous serez de nouveau en ligne.</string>
+    <string name="unreachable">Aucun appareil accessible</string>
+    <string name="unreachable_hint">Les appareils sont peut-être éteints, ou votre connexion Internet ne laisse pas passer tincr.</string>
+    <string name="lockdown">Android bloque Internet</string>
+    <string name="lockdown_hint">Ouvrez les paramètres VPN et désactivez « Bloquer les connexions sans VPN ».</string>
+    <string name="denied">Android n’a pas autorisé le VPN</string>
+    <string name="denied_hint">tincr a besoin de cette autorisation. Appuyez de nouveau sur le bouton et choisissez « OK ». Si Android ne vous a rien demandé, une autre application est définie comme « VPN permanent ». Désactivez cette option dans les paramètres VPN.</string>
+    <string name="revoked">Le VPN a été désactivé</string>
+    <string name="revoked_hint">Il a été désactivé dans les paramètres d’Android, ou une autre application VPN a pris le relais. Appuyez sur le bouton pour le réactiver.</string>
+    <string name="stopped">Le VPN s’est arrêté tout seul</string>
+    <string name="stopped_hint">Appuyez sur le bouton pour réessayer. Si cela se reproduit, partagez un rapport de diagnostic.</string>
+    <string name="open_vpn_settings">Ouvrir les paramètres VPN</string>
+
+    <string name="welcome">Bienvenue dans tincr</string>
+    <string name="welcome_hint">Un membre de votre famille ou de votre équipe peut vous inviter à rejoindre son réseau.</string>
+    <string name="scan_invitation">Scanner le code d’invitation</string>
+    <string name="got_link">J’ai reçu un lien d’invitation</string>
+    <string name="no_account">Pas de compte. Pas d’inscription. L’invitation suffit.</string>
+
+    <string name="join_this">Rejoindre ce réseau ?</string>
+    <string name="join_a">Rejoindre un réseau</string>
+    <string name="join_another">Rejoindre un autre réseau</string>
+    <string name="one_network">Cet appareil est dans %1$s et ne peut être que dans un seul réseau. Il quittera %1$s dès qu’il aura rejoint le nouveau.</string>
+    <string name="paste_hint">Collez le lien d’invitation. Il ressemble à tinc://join/… et fonctionne une seule fois.</string>
+    <string name="invitation_link">Lien d’invitation</string>
+    <string name="join">Rejoindre le réseau</string>
+    <string name="join_and_leave">Rejoindre ce réseau et quitter %s</string>
+    <string name="scan_instead">Scanner un code à la place</string>
+    <string name="joining">Connexion au réseau…</string>
+
+    <string name="camera_broken">L’appareil photo ne fonctionne pas. Une autre application l’utilise peut-être.</string>
+    <string name="wrong_code">Ce n’est pas un code d’invitation.</string>
+    <string name="point_camera">Dirigez l’appareil photo vers le code d’invitation.</string>
+    <string name="paste_instead">Coller un lien à la place</string>
+    <string name="camera_denied">Appareil photo non autorisé</string>
+    <string name="camera_denied_hint">tincr n’a besoin de l’appareil photo que pour scanner le code d’invitation. Vous pouvez l’autoriser dans les paramètres ou coller le lien d’invitation.</string>
+    <string name="open_settings">Ouvrir les paramètres</string>
+    <string name="paste_link">Coller un lien</string>
+
+    <string name="join_incomplete">Ce lien d’invitation n’est pas complet. Copiez de nouveau le lien en entier.</string>
+    <string name="join_refused">Impossible de rejoindre le réseau. Réessayez. Si cela échoue encore, l’invitation a probablement déjà été utilisée ou a expiré. Demandez-en une nouvelle.</string>
+    <string name="join_unreachable">Impossible de joindre l’autre ordinateur. Vérifiez votre connexion Internet ou demandez s’il est allumé. Votre invitation reste valable.</string>
+    <string name="join_offline">Vous êtes hors ligne. Connectez-vous à Internet et réessayez.</string>
+    <string name="join_no_address">Cette invitation ne contient pas d’adresse pour cet appareil. Demandez-en une nouvelle en montrant ce message.</string>
+    <string name="join_unusable">Cette invitation ne fonctionne pas sur cet appareil. Demandez-en une nouvelle en montrant ce message.</string>
+    <string name="join_failed">Impossible de rejoindre le réseau. Réessayez. Si cela échoue encore, demandez une nouvelle invitation.</string>
+    <string name="not_left">Impossible de quitter le réseau. Réessayez, ou redémarrez d’abord le téléphone.</string>
+
+    <string name="network">Réseau</string>
+    <string name="address">Adresse</string>
+    <string name="invited_by">Invitation de</string>
+    <string name="unknown">inconnu</string>
+    <string name="your_network">votre réseau</string>
+    <string name="log">Journal</string>
+    <string name="leave_this">Quitter ce réseau</string>
+    <string name="leaving">Sortie du réseau…</string>
+    <string name="leave_title">Quitter %s ?</string>
+    <string name="leave_hint">Les appareils de ce réseau ne seront plus accessibles. Pour revenir, il vous faudra une nouvelle invitation.</string>
+    <string name="leave">Quitter</string>
+    <string name="stay">Rester</string>
+
+    <string name="vpn_on">Le VPN est activé</string>
+    <string name="vpn_sleeping">Prêt, économie de batterie</string>
+    <string name="vpn_starting">Démarrage…</string>
+    <string name="turn_off">Désactiver</string>
+</resources>

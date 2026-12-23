@@ -2,6 +2,7 @@ package io.github.tincr.ui
 
 import android.os.Build
 import android.widget.Toast
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -42,6 +43,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -51,11 +54,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.tincr.R
 
-enum class Tab(val label: String, val icon: ImageVector) {
-    Home("Home", Icons.Filled.PowerSettingsNew),
-    Devices("Devices", Icons.Filled.Group),
-    Help("Help", Icons.AutoMirrored.Filled.HelpOutline),
+enum class Tab(@StringRes val label: Int, val icon: ImageVector) {
+    Home(R.string.tab_home, Icons.Filled.PowerSettingsNew),
+    Devices(R.string.devices, Icons.Filled.Group),
+    Help(R.string.help, Icons.AutoMirrored.Filled.HelpOutline),
 }
 
 // A phone on its side: put things next to each other. Half of an upright
@@ -84,7 +88,7 @@ fun MainScreen(
         Row(Modifier.fullScreen()) {
             NavigationRail(containerColor = palette.background) {
                 Tab.entries.forEach {
-                    NavigationRailItem(it == tab, { onTab(it) }, { Icon(it.icon, null) }, label = { Text(it.label) })
+                    NavigationRailItem(it == tab, { onTab(it) }, { Icon(it.icon, null) }, label = { Text(stringResource(it.label)) })
                 }
             }
             body()
@@ -95,7 +99,7 @@ fun MainScreen(
             bottomBar = {
                 NavigationBar {
                     Tab.entries.forEach {
-                        NavigationBarItem(it == tab, { onTab(it) }, { Icon(it.icon, null) }, label = { Text(it.label) })
+                        NavigationBarItem(it == tab, { onTab(it) }, { Icon(it.icon, null) }, label = { Text(stringResource(it.label)) })
                     }
                 }
             },
@@ -115,7 +119,7 @@ private fun HomeTab(
         Column {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Title(state.network, Modifier.weight(1f))
-                IconButton(onSettings) { Icon(Icons.Filled.Settings, "Settings", tint = palette.muted) }
+                IconButton(onSettings) { Icon(Icons.Filled.Settings, stringResource(R.string.settings), tint = palette.muted) }
             }
             state.notice?.let { NoticeBanner(it, onVpnSettings) }
         }
@@ -147,37 +151,42 @@ private fun PowerButton(link: Link, onToggle: () -> Unit) {
         Link.Connecting -> palette.blue to palette.blueSoft
         Link.Off -> palette.muted to palette.mutedSoft
     }
+    val description = stringResource(headline(link))
     Box(
         Modifier.size(if (flat()) 140.dp else 180.dp).clip(CircleShape).background(soft)
             .border(10.dp, ring, CircleShape)
             .toggleable(link != Link.Off, role = Role.Switch) { onToggle() }
             .semantics {
                 contentDescription = "VPN"
-                stateDescription = headline(link)
+                stateDescription = description
             },
         contentAlignment = Alignment.Center,
     ) { Icon(Icons.Filled.PowerSettingsNew, null, tint = ring, modifier = Modifier.size(64.dp)) }
 }
 
+@StringRes
 private fun headline(link: Link) = when (link) {
-    Link.Connected -> "You’re connected"
-    Link.Connecting -> "Connecting…"
-    Link.Sleeping -> "Ready"
-    Link.Off -> "Not connected"
+    Link.Connected -> R.string.connected
+    Link.Connecting -> R.string.connecting
+    Link.Sleeping -> R.string.sleeping
+    Link.Off -> R.string.off
 }
 
 @Composable
 private fun Status(state: HomeState) {
-    Title(headline(state.link))
+    Title(stringResource(headline(state.link)))
     Spacer(Modifier.height(8.dp))
     Muted(
         when (state.link) {
-            Link.Connected -> (if (state.onlineCount == state.devices.size) "The other devices can be reached."
-            else "The devices that are online can be reached.") +
-                if (state.notice == null) " Everything else works as usual." else ""
-            Link.Connecting -> if (state.notice == null) "This usually takes a few seconds." else "tincr keeps trying."
-            Link.Sleeping -> "Saving battery. The other devices are reached as soon as you need them."
-            Link.Off -> "Tap the button to connect."
+            Link.Connected -> {
+                val all = state.onlineCount == state.devices.size
+                stringResource(if (all) R.string.connected_all else R.string.connected_some) +
+                    if (state.notice == null) " " + stringResource(R.string.everything_else_works) else ""
+            }
+            Link.Connecting ->
+                stringResource(if (state.notice == null) R.string.connecting_hint else R.string.keeps_trying)
+            Link.Sleeping -> stringResource(R.string.sleeping_hint)
+            Link.Off -> stringResource(R.string.off_hint)
         },
     )
 }
@@ -192,8 +201,8 @@ private fun DevicesCard(state: HomeState, onDevices: () -> Unit) {
         )
         Spacer(Modifier.width(12.dp))
         Text(
-            if (live) "${state.onlineCount} of ${state.devices.size} devices online"
-            else "${state.devices.size} devices",
+            if (live) stringResource(R.string.devices_online, state.onlineCount, state.devices.size)
+            else pluralStringResource(R.plurals.device_count, state.devices.size, state.devices.size),
             fontSize = 15.sp, modifier = Modifier.weight(1f),
         )
         Chevron()
@@ -207,10 +216,10 @@ private fun DevicesTab(state: HomeState, onVpnSettings: () -> Unit) {
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item {
-            Title("Devices", Modifier.padding(top = 24.dp, bottom = 10.dp))
+            Title(stringResource(R.string.devices), Modifier.padding(top = 24.dp, bottom = 10.dp))
             state.notice?.let { NoticeBanner(it, onVpnSettings) }
             if (state.devices.any { it.address != null }) {
-                Muted("Tap a device to copy its address.", Modifier.padding(top = 8.dp), TextAlign.Start)
+                Muted(stringResource(R.string.copy_hint), Modifier.padding(top = 8.dp), TextAlign.Start)
             }
         }
         items(state.devices, { it.name }) { DeviceRow(it) }
@@ -225,7 +234,7 @@ private fun DeviceRow(d: Device) {
     val copy = { address: String ->
         clipboard.setText(AnnotatedString(address))
         // Newer versions show it themselves.
-        if (Build.VERSION.SDK_INT < 33) Toast.makeText(context, "$address copied", Toast.LENGTH_SHORT).show()
+        if (Build.VERSION.SDK_INT < 33) Toast.makeText(context, context.getString(R.string.copied, address), Toast.LENGTH_SHORT).show()
     }
     Card(d.address?.let { { copy(it) } }) {
         Box(
@@ -235,7 +244,7 @@ private fun DeviceRow(d: Device) {
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Text(d.name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-            val second = listOfNotNull("This device".takeIf { d.self }, d.address).joinToString(" · ")
+            val second = listOfNotNull(stringResource(R.string.this_device).takeIf { d.self }, d.address).joinToString(" · ")
             if (second.isNotEmpty()) Text(second, fontSize = 14.sp, lineHeight = 20.sp, color = palette.muted)
         }
         d.online?.let { Pill(it) }
@@ -245,7 +254,7 @@ private fun DeviceRow(d: Device) {
 @Composable
 private fun Pill(online: Boolean) {
     Text(
-        if (online) "online" else "offline",
+        stringResource(if (online) R.string.online else R.string.offline),
         color = if (online) palette.green else palette.muted,
         fontSize = 13.sp, fontWeight = FontWeight.Bold,
         modifier = Modifier.padding(start = 8.dp).clip(RoundedCornerShape(50))
@@ -257,15 +266,14 @@ private fun Pill(online: Boolean) {
 @Composable
 private fun HelpTab(onHelpReport: () -> Unit) {
     ScrollPage {
-        Title("Help", Modifier.fillMaxWidth().padding(top = 8.dp))
+        Title(stringResource(R.string.help), Modifier.fillMaxWidth().padding(top = 8.dp))
         Spacer(Modifier.height(16.dp))
         Muted(
-            "If something doesn’t work, share a help report with the person who invited you. " +
-                "It contains the app’s log, with the names and internet addresses of devices in your network.",
+            stringResource(R.string.help_text),
             Modifier.fillMaxWidth(), TextAlign.Start,
         )
         Spacer(Modifier.height(20.dp))
-        BigButton("Share help report", Icons.Filled.Share, primary = true, onHelpReport)
+        BigButton(stringResource(R.string.share_report), Icons.Filled.Share, primary = true, onHelpReport)
     }
 }
 
@@ -275,10 +283,10 @@ private fun NoticeBanner(n: Notice, onVpnSettings: () -> Unit) {
         Modifier.padding(top = 12.dp).fillMaxWidth()
             .clip(RoundedCornerShape(14.dp)).background(palette.amberSoft).padding(14.dp),
     ) {
-        Text(n.title, color = palette.amber, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+        Text(stringResource(n.title), color = palette.amber, fontSize = 16.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(2.dp))
-        Text(n.body, color = palette.amber, fontSize = 15.sp, lineHeight = 21.sp)
-        if (n.vpnSettings) TextLink("Open VPN settings", onVpnSettings)
+        Text(stringResource(n.body), color = palette.amber, fontSize = 15.sp, lineHeight = 21.sp)
+        if (n.vpnSettings) TextLink(stringResource(R.string.open_vpn_settings), onVpnSettings)
         Details(n.details)
     }
 }

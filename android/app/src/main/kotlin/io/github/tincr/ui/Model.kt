@@ -1,5 +1,7 @@
 package io.github.tincr.ui
 
+import androidx.annotation.StringRes
+import io.github.tincr.R
 import io.github.tincr.VpnCore
 import io.github.tincr.VpnCore.Phase
 
@@ -17,52 +19,33 @@ fun link(phase: Phase, online: Boolean, anyPeer: Boolean) = when (phase) {
 
 // Degraded states are phrased as instructions, never diagnoses.
 // `vpnSettings`: only Android's VPN settings can fix it. `details` is for
-// whoever helps.
+// whoever helps, in English.
 data class Notice(
-    val title: String,
-    val body: String,
+    @StringRes val title: Int,
+    @StringRes val body: Int,
     val vpnSettings: Boolean = false,
     val details: String = "",
 ) {
     companion object {
-        val NoInternet = Notice(
-            "No internet connection",
-            "The network will reconnect by itself when you’re back online.",
-        )
-        val Unreachable = Notice(
-            "No device can be reached",
-            "They may be switched off, or your internet connection does not let tincr through.",
-        )
+        val NoInternet = Notice(R.string.no_internet, R.string.no_internet_hint)
+        val Unreachable = Notice(R.string.unreachable, R.string.unreachable_hint)
 
         // Always-on VPN with "Block connections without VPN". The app
         // only routes the mesh, so on or off there is no internet.
-        val Lockdown = Notice(
-            "Android blocks the internet",
-            "Open the VPN settings and turn off “Block connections without VPN”.",
-            vpnSettings = true,
-        )
+        val Lockdown = Notice(R.string.lockdown, R.string.lockdown_hint, vpnSettings = true)
 
         // Android answers the consent request with a refusal, without
         // asking, while another app is the Always-on VPN.
         val Denied = Notice(
-            "Android did not allow the VPN",
-            "tincr needs this permission. Tap the button again and choose OK. " +
-                "If you were not asked, another app is set as Always-on VPN. Turn that off in the VPN settings.",
-            vpnSettings = true,
+            R.string.denied, R.string.denied_hint, vpnSettings = true, details = "The VPN permission was not granted.",
         )
 
         // Android reports both cases the same way.
-        private val Revoked = Notice(
-            "The VPN was turned off",
-            "Either in Android’s settings or because another VPN app took over. Tap the button to turn it on again.",
-            details = VpnCore.REVOKED,
-        )
+        private val Revoked = Notice(R.string.revoked, R.string.revoked_hint, details = VpnCore.REVOKED)
 
-        fun stopped(reason: String) = if (reason == VpnCore.REVOKED) Revoked else Notice(
-            "The VPN turned itself off",
-            "Tap the button to try again. If it keeps happening, share a help report.",
-            details = reason,
-        )
+        fun stopped(reason: String) =
+            if (reason == VpnCore.REVOKED) Revoked
+            else Notice(R.string.stopped, R.string.stopped_hint, details = reason)
     }
 }
 
@@ -77,23 +60,8 @@ data class JoinState(
     val error: JoinError? = null,
 )
 
-// `details` is for whoever helps, usually what tinc printed.
-class JoinError(val text: String, val details: String) : Exception(text) {
-    companion object {
-        const val INCOMPLETE = "This is not a complete invitation link. Copy the whole link again."
-        const val REFUSED = "Joining didn’t work. Try again. If it fails again, " +
-            "the invitation was probably used already or has expired. Ask for a new one."
-        const val UNREACHABLE = "Can’t reach the other computer. Check your internet connection, " +
-            "or ask whether it is switched on. Your invitation still works."
-        const val OFFLINE = "You’re offline. Connect to the internet and try again."
-        const val NO_ADDRESS = "This invitation has no address for this device. " +
-            "Ask for a new one and show them this message."
-        const val UNUSABLE = "This invitation can’t work on this device. " +
-            "Ask for a new one and show them this message."
-        const val NOT_LEFT = "Leaving didn’t work. Try again, or restart the phone first."
-        const val FAILED = "Joining didn’t work. Try again. If it fails again, ask for a new invitation."
-    }
-}
+// `details` is for whoever helps, in English. Usually what tinc printed.
+class JoinError(@StringRes val text: Int, val details: String) : Exception(details)
 
 data class Device(
     val name: String,
