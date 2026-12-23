@@ -3,6 +3,7 @@ package io.github.tincr
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
+import java.io.Writer
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
@@ -26,6 +27,9 @@ class DaemonLog(dir: File, private val maxBytes: Long = 512 * 1024) {
         } catch (_: IOException) {
         }
     }
+
+    fun copyTo(out: Writer) =
+        listOf(old, file).filter { it.isFile }.forEach { log -> log.reader().use { it.copyTo(out) } }
 
     fun tail(maxLines: Int, maxBytes: Int = 32 * 1024): String {
         if (!file.isFile) return "(no log)"

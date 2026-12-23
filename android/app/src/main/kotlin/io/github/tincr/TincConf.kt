@@ -32,6 +32,8 @@ object TincConf {
 
     fun name(dir: File): String? = first(File(dir, "tinc.conf"), "name")?.value
 
+    fun onDemand(dir: File): Boolean = first(File(dir, "tinc.conf"), "ondemand")?.value.equals("yes", ignoreCase = true)
+
     fun connectTo(dir: File): List<String> = all(File(dir, "tinc.conf"), "connectto").map { it.value }
 
     // tincd merges both files, sorts by line and then by path, and takes

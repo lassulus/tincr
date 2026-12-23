@@ -1,9 +1,12 @@
 package io.github.tincr.ui
 
 import androidx.annotation.StringRes
+import io.github.tincr.Cause
 import io.github.tincr.R
+import io.github.tincr.Record
 import io.github.tincr.VpnCore
 import io.github.tincr.VpnCore.Phase
+import java.time.LocalDate
 
 // Sleeping: tincd is idle and wakes with the first packet for the network.
 enum class Link { Connected, Connecting, Sleeping, Off }
@@ -79,6 +82,17 @@ data class HomeState(
 ) {
     val onlineCount get() = devices.count { it.online == true }
 }
+
+// `sleeps`: tincd runs with OnDemand. `days`: seconds awake, today last.
+data class StatsState(
+    val on: Boolean,
+    val sleeps: Boolean,
+    val days: List<Pair<LocalDate, Long>> = emptyList(),
+    val causes: List<Cause> = emptyList(),
+    // For the longest cause, if the user can do something about it.
+    @StringRes val tip: Int? = null,
+    val today: List<Record> = emptyList(),
+)
 
 data class SettingsState(
     val network: String,

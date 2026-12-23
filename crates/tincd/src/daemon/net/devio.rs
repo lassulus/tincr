@@ -9,6 +9,7 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 use tinc_device::{Device, DeviceArena, DrainResult, GroBucket};
 use tinc_proto::Subnet;
 
+use super::super::ondemand::{LOG_TARGET, describe};
 use super::helpers;
 use crate::dns::DnsConfig;
 use crate::packet::{ETH_P_IP, ETH_P_IPV6, ethertype};
@@ -69,6 +70,9 @@ impl DeviceIo {
     fn delivered(&mut self, frame: &[u8], subnets: &SubnetTree) {
         if let Some(activity) = self.activity.as_mut() {
             let hit = directed(frame, subnets, None, None);
+            if hit && !activity.sent && !activity.received {
+                log::info!(target: LOG_TARGET, "First packet: {}", describe(frame));
+            }
             activity.recent |= hit;
             activity.received |= hit;
         }

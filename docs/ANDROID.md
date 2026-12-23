@@ -97,6 +97,13 @@ tinc.conf(5).
 
 A phone that has already joined needs [a new invitation](#replace-a-phone).
 
+**Settings → Statistics** shows how long tincr was awake and why. While the VPN
+is on, adb prints the records, and with `log` added tincd's log:
+
+```sh
+adb shell dumpsys activity service io.github.tincr/.TincrVpnService
+```
+
 ## Replace a phone
 
 A new phone can take over the name and address of the old one. Do the same

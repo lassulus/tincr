@@ -2,6 +2,7 @@ package io.github.tincr
 
 import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.net.VpnService
 import android.os.Build
@@ -36,9 +37,13 @@ import io.github.tincr.ui.OnboardingScreen
 import io.github.tincr.ui.ScanScreen
 import io.github.tincr.ui.SettingsScreen
 import io.github.tincr.ui.SettingsState
+import io.github.tincr.ui.StatsScreen
+import io.github.tincr.ui.StatsState
 import io.github.tincr.ui.Tab
 import io.github.tincr.ui.TincrTheme
 import io.github.tincr.ui.link
+import java.time.LocalDate
+import java.time.ZoneId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -47,7 +52,7 @@ private const val LINK = "link"
 private const val SCANNING = "scanning"
 private const val UNREACHABLE_AFTER_MS = 15_000L
 
-private enum class Page { MAIN, SETTINGS, LOG }
+private enum class Page { MAIN, SETTINGS, STATS, LOG }
 
 class MainActivity : ComponentActivity() {
     // Answered in onResume, which follows: until then the app may still
@@ -252,9 +257,18 @@ class MainActivity : ComponentActivity() {
                         config.inviter ?: getString(R.string.unknown), version(),
                     ),
                     leaving = join.step == JoinStep.LEAVING, error = join.error,
-                    onJoinOther = { joiner.open() }, onLog = { page = Page.LOG },
+                    onJoinOther = { joiner.open() }, onStats = { page = Page.STATS }, onLog = { page = Page.LOG },
                     onLeave = { refusal = null; joiner.leave() }, onBack = { page = Page.MAIN },
                 )
+            }
+            Page.STATS -> {
+                var stats by remember { mutableStateOf<StatsState?>(null) }
+                val on = status.phase != Phase.OFF
+                LaunchedEffect(shown, on) {
+                    if (shown) stats = withContext(Dispatchers.IO) { readStats(config, on, subnets) }
+                }
+                BackHandler { page = Page.SETTINGS }
+                stats?.let { StatsScreen(it, onShare = ::shareStats, onBack = { page = Page.SETTINGS }) }
             }
             Page.LOG -> {
                 var log by remember { mutableStateOf("") }
@@ -282,6 +296,38 @@ class MainActivity : ComponentActivity() {
             .putExtra(Intent.EXTRA_SUBJECT, getString(R.string.report_subject))
             .putExtra(Intent.EXTRA_TEXT, report)
         startActivity(Intent.createChooser(send, getString(R.string.share_report)))
+    }
+
+    // `known`: what tincd says about each device, empty if it was not asked.
+    private fun readStats(config: NetworkConfig, on: Boolean, known: Map<String, List<String>>): StatsState {
+        val zone = ZoneId.systemDefault()
+        val today = LocalDate.now(zone)
+        fun List<Record>.since(day: LocalDate) = day.atStartOfDay(zone).toEpochSecond().let { start -> filter { it.at >= start } }
+        val week = StatsFile(config.dir).read().since(today.minusDays(6))
+        val owners = owners(config, known)
+        val apps = week.map { it.app }.distinct().associateWith(::label)
+        val causes = week.causes { apps[it.app] ?: owners[ipLiteral(it.cause)] ?: it.cause }
+        val tip = causes.firstOrNull()?.first?.let {
+            when {
+                it.app.isEmpty() -> R.string.tip_device.takeIf { _ -> it.incoming }
+                packageManager.getLaunchIntentForPackage(it.app) != null -> R.string.tip_app
+                else -> null
+            }
+        }
+        return StatsState(on, TincConf.onDemand(config.dir), week.awakePerDay(today, zone), causes, tip, week.since(today))
+    }
+
+    private fun label(app: String): String? = try {
+        packageManager.getApplicationInfo(app, 0).loadLabel(packageManager).toString()
+    } catch (_: PackageManager.NameNotFoundException) {
+        null
+    }
+
+    private fun shareStats() {
+        val send = Intent(Intent.ACTION_SEND).setType("text/plain")
+            .putExtra(Intent.EXTRA_SUBJECT, "tincr ${version()}, ${Build.MODEL}")
+            .putExtra(Intent.EXTRA_TEXT, StatsFile(networkDir).export())
+        startActivity(Intent.createChooser(send, getString(R.string.share_stats)))
     }
 
     private fun stop() = tell(TincrVpnService.ACTION_STOP)

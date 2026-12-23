@@ -12,11 +12,14 @@ import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.TrafficStats
 import android.net.VpnService
+import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
+import android.os.Process
 import android.os.SystemClock
 import android.provider.Settings
 import android.system.Os
@@ -27,7 +30,11 @@ import io.github.tincr.VpnCore.Action
 import io.github.tincr.VpnCore.Event
 import io.github.tincr.WakeLocks.Purpose
 import java.io.File
+import java.io.FileDescriptor
 import java.io.IOException
+import java.io.PrintWriter
+import java.net.InetAddress
+import java.net.InetSocketAddress
 import kotlin.concurrent.thread
 import kotlinx.coroutines.android.asCoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -108,6 +115,19 @@ class TincrVpnService : VpnService() {
 
     private val check = Runnable { dispatch(Event.CheckDue) }
 
+    private val stats = StatsRecorder(object : StatsRecorder.Phone {
+        override fun time() = System.currentTimeMillis() / 1000
+        override fun clock() = SystemClock.elapsedRealtime()
+        override fun screenOn() = getSystemService(PowerManager::class.java).isInteractive
+        override fun bytes() = Process.myUid().let { TrafficStats.getUidRxBytes(it) + TrafficStats.getUidTxBytes(it) }
+        override fun app(protocol: String, local: String, remote: String) = try {
+            owner(protocol, local, remote)
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "no app for $local", e)
+            null
+        }
+    })
+
     private val locks = WakeLocks()
     private val wakeLock by lazy {
         getSystemService(PowerManager::class.java)
@@ -159,6 +179,16 @@ class TincrVpnService : VpnService() {
         super.onDestroy()
     }
 
+    // For adb, see docs/ANDROID.md. Android asks for the DUMP permission.
+    override fun dump(fd: FileDescriptor, writer: PrintWriter, args: Array<String>?) {
+        try {
+            if (args?.firstOrNull() == "log") DaemonLog(dir).copyTo(writer) else writer.println(StatsFile(dir).export())
+        } catch (e: IOException) {
+            // A log that is rotated just now. Thrown, it ends the app.
+            writer.println(e)
+        }
+    }
+
     private fun post(event: Event) {
         handler.post { dispatch(event) }
     }
@@ -170,7 +200,28 @@ class TincrVpnService : VpnService() {
 
     private fun dispatch(event: Event) {
         core.step(event, SystemClock.elapsedRealtime()).forEach(::perform)
+        stats.step(event)?.let { StatsFile(dir).append(it) }
     }
+
+    private fun owner(protocol: String, local: String, remote: String): String? {
+        if (Build.VERSION.SDK_INT < 29) return null
+        val number = when (protocol) {
+            "TCP" -> OsConstants.IPPROTO_TCP
+            "UDP" -> OsConstants.IPPROTO_UDP
+            else -> return null
+        }
+        val uid = getSystemService(ConnectivityManager::class.java)
+            .getConnectionOwnerUid(number, socketAddress(local), socketAddress(remote))
+        if (!Process.isApplicationUid(uid)) return null
+        // Of apps that share a UID, one the user can open.
+        val apps = packageManager.getPackagesForUid(uid) ?: return null
+        return apps.find { packageManager.getLaunchIntentForPackage(it) != null } ?: apps.firstOrNull()
+    }
+
+    // Both parts are numbers: no lookup.
+    private fun socketAddress(text: String) = InetSocketAddress(
+        InetAddress.getByName(text.substringBeforeLast(':').trim('[', ']')), text.substringAfterLast(':').toInt(),
+    )
 
     private fun perform(action: Action) {
         when (action) {

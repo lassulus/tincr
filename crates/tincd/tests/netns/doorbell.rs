@@ -150,6 +150,8 @@ fn third_node_wakes_the_sleeper() {
     assert_eq!(mesh.alice_log_count("Traffic flows both ways"), 1);
     let log = mesh.pair.alice.log();
     assert!(log.contains("Waking up: WAKE from r1"), "{}", mesh.logs());
+    let first = "First packet: ICMP 10.42.0.2 -> 10.42.0.1 type 8";
+    assert_eq!(mesh.alice_log_count(first), 1, "{}", mesh.logs());
     assert!(log.contains("Left the doorbell at r1"), "{}", mesh.logs());
     assert_eq!(
         mesh.alice_log_count("SPTPS handshake completed with r1"),

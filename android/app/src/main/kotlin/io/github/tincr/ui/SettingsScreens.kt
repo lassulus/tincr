@@ -29,6 +29,7 @@ fun SettingsScreen(
     leaving: Boolean,
     error: JoinError?,
     onJoinOther: () -> Unit,
+    onStats: () -> Unit,
     onLog: () -> Unit,
     onLeave: () -> Unit,
     onBack: () -> Unit,
@@ -45,6 +46,7 @@ fun SettingsScreen(
             }
         }
         Entry(stringResource(R.string.join_another), onJoinOther)
+        Entry(stringResource(R.string.statistics), onStats)
         Entry(stringResource(R.string.log), onLog)
         if (leaving) {
             Muted(stringResource(R.string.leaving))
@@ -60,7 +62,7 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun Fact(name: String, value: String) {
+fun Fact(name: String, value: String) {
     Column {
         Text(name, color = palette.muted, fontSize = 14.sp)
         SelectionContainer { Text(value, fontSize = 16.sp, lineHeight = 22.sp) }
