@@ -54,7 +54,7 @@ object Join {
         }
         if (addrs.isEmpty()) {
             throw JoinError(
-                JoinError.NO_ADDRESS,
+                R.string.join_no_address,
                 "The invitation has no usable Ifconfig line, see tinc(8). To invite this device again:\ntinc invite --replace $own",
             )
         }
@@ -62,7 +62,7 @@ object Join {
             val ip = ipLiteral(a) ?: continue
             val hit = (routes + addrs.map { subnet(it) }).firstOrNull { subnet(CidrAddr(ip.hostAddress!!, it.prefix)) == it }
             if (hit != null) {
-                throw JoinError(JoinError.UNUSABLE, "Peer address $a lies inside routed ${hit.address}/${hit.prefix}.")
+                throw JoinError(R.string.join_unusable, "Peer address $a lies inside routed ${hit.address}/${hit.prefix}.")
             }
         }
         return buildString {

@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.os.Process.SIGNAL_KILL
 import android.os.Process.sendSignal
+import androidx.annotation.StringRes
 import io.github.tincr.ui.JoinError
 import io.github.tincr.ui.JoinState
 import io.github.tincr.ui.JoinStep
@@ -46,7 +47,7 @@ class Joiner(
                 open()
                 join {
                     await({ orphans().isNotEmpty() }) { orphans().forEach { sendSignal(it, SIGNAL_KILL) } }
-                    if (!received()) throw JoinError(JoinError.FAILED, "The app was closed while joining.")
+                    if (!received()) throw JoinError(R.string.join_failed, "The app was closed while joining.")
                 }
             }
         }
@@ -72,7 +73,7 @@ class Joiner(
         if (state.value.step != JoinStep.IDLE) return
         val url = Join.parseLink(state.value.link)
         if (url == null) {
-            mutable.update { it.copy(error = JoinError(JoinError.INCOMPLETE, "")) }
+            mutable.update { it.copy(error = JoinError(R.string.join_incomplete, "")) }
             return
         }
         join {
@@ -92,20 +93,20 @@ class Joiner(
 
     fun leave() {
         if (state.value.step != JoinStep.IDLE) return
-        work(JoinStep.LEAVING, JoinError.NOT_LEFT) {
+        work(JoinStep.LEAVING, R.string.not_left) {
             replace {}
             mutable.update { JoinState(open = it.open, link = it.link) }
         }
     }
 
-    private fun join(receive: () -> Unit) = work(JoinStep.JOINING, JoinError.FAILED) {
+    private fun join(receive: () -> Unit) = work(JoinStep.JOINING, R.string.join_failed) {
         receive()
         cancelled = false
         adopt()
         mutable.value = JoinState(joined = true)
     }
 
-    private fun work(step: JoinStep, failed: String, job: () -> Unit) {
+    private fun work(step: JoinStep, @StringRes failed: Int, job: () -> Unit) {
         cancelled = false
         mutable.update { it.copy(step = step, error = null) }
         thread(name = "joiner", isDaemon = true) {
@@ -131,9 +132,9 @@ class Joiner(
         await(p::isAlive, p::destroy)
         if (received()) return
         val text = when (p.exitValue()) {
-            2 -> if (online()) JoinError.UNREACHABLE else JoinError.OFFLINE
-            3 -> JoinError.REFUSED
-            else -> JoinError.FAILED
+            2 -> if (online()) R.string.join_unreachable else R.string.join_offline
+            3 -> R.string.join_refused
+            else -> R.string.join_failed
         }
         // The inviter decides how much tinc has to complain about.
         throw JoinError(text, log.tail(4096).trim())

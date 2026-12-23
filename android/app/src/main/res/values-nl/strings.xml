@@ -1,0 +1,103 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tab_home">Start</string>
+    <string name="devices">Apparaten</string>
+    <string name="help">Hulp</string>
+    <string name="settings">Instellingen</string>
+    <string name="back">Terug</string>
+    <string name="cancel">Annuleren</string>
+    <string name="details">Details</string>
+
+    <string name="connected">Verbonden</string>
+    <string name="connecting">Verbinding maken…</string>
+    <string name="sleeping">Gereed</string>
+    <string name="off">Niet verbonden</string>
+    <string name="connected_all">De andere apparaten zijn bereikbaar.</string>
+    <string name="connected_some">De apparaten die online zijn, zijn bereikbaar.</string>
+    <string name="everything_else_works">Al het andere werkt zoals gewoonlijk.</string>
+    <string name="connecting_hint">Dit duurt meestal een paar seconden.</string>
+    <string name="keeps_trying">tincr blijft het proberen.</string>
+    <string name="sleeping_hint">tincr spaart de batterij. De andere apparaten zijn bereikbaar zodra je ze nodig hebt.</string>
+    <string name="off_hint">Tik op de knop om verbinding te maken.</string>
+    <string name="devices_online">%1$d van %2$d apparaten online</string>
+    <plurals name="device_count">
+        <item quantity="one">%d apparaat</item>
+        <item quantity="other">%d apparaten</item>
+    </plurals>
+    <string name="copy_hint">Tik op een apparaat om het adres te kopiëren.</string>
+    <string name="copied">%s gekopieerd</string>
+    <string name="this_device">Dit apparaat</string>
+    <string name="online">online</string>
+    <string name="offline">offline</string>
+
+    <string name="help_text">Als iets niet werkt, deel dan een foutrapport met degene die je heeft uitgenodigd. Het bevat het logboek van de app, met de namen en internetadressen van apparaten in je netwerk.</string>
+    <string name="share_report">Foutrapport delen</string>
+    <string name="report_subject">Foutrapport van tincr</string>
+
+    <string name="no_internet">Geen internetverbinding</string>
+    <string name="no_internet_hint">Het netwerk maakt vanzelf weer verbinding zodra je online bent.</string>
+    <string name="unreachable">Geen apparaat bereikbaar</string>
+    <string name="unreachable_hint">Misschien staan de apparaten uit, of je internetverbinding laat tincr niet door.</string>
+    <string name="lockdown">Android blokkeert het internet</string>
+    <string name="lockdown_hint">Open de VPN-instellingen en zet ‘Verbindingen zonder VPN blokkeren’ uit.</string>
+    <string name="denied">Android heeft de VPN niet toegestaan</string>
+    <string name="denied_hint">tincr heeft deze toestemming nodig. Tik nog een keer op de knop en kies ‘OK’. Als Android niets heeft gevraagd, is een andere app ingesteld als ‘Always-on VPN’. Zet dat uit in de VPN-instellingen.</string>
+    <string name="revoked">De VPN is uitgezet</string>
+    <string name="revoked_hint">De VPN is uitgezet in de instellingen van Android, of een andere VPN-app heeft het overgenomen. Tik op de knop om de VPN weer aan te zetten.</string>
+    <string name="stopped">De VPN is vanzelf gestopt</string>
+    <string name="stopped_hint">Tik op de knop om het opnieuw te proberen. Deel een foutrapport als het blijft gebeuren.</string>
+    <string name="open_vpn_settings">VPN-instellingen openen</string>
+
+    <string name="welcome">Welkom bij tincr</string>
+    <string name="welcome_hint">Iemand in je familie of team kan je uitnodigen voor een netwerk.</string>
+    <string name="scan_invitation">Uitnodigingscode scannen</string>
+    <string name="got_link">Ik heb een uitnodigingslink</string>
+    <string name="no_account">Geen account. Geen registratie. De uitnodiging is genoeg.</string>
+
+    <string name="join_this">Deelnemen aan dit netwerk?</string>
+    <string name="join_a">Deelnemen aan een netwerk</string>
+    <string name="join_another">Deelnemen aan een ander netwerk</string>
+    <string name="one_network">Dit apparaat kan maar in één netwerk zitten. Zodra het deelneemt aan het nieuwe, verlaat het %1$s.</string>
+    <string name="paste_hint">Plak de uitnodigingslink. Die ziet eruit als tinc://join/… en werkt één keer.</string>
+    <string name="invitation_link">Uitnodigingslink</string>
+    <string name="join">Deelnemen aan netwerk</string>
+    <string name="join_and_leave">Deelnemen en %s verlaten</string>
+    <string name="scan_instead">Liever een code scannen</string>
+    <string name="joining">Bezig met deelnemen…</string>
+
+    <string name="camera_broken">De camera werkt niet. Misschien wordt die door een andere app gebruikt.</string>
+    <string name="wrong_code">Dit is geen uitnodigingscode.</string>
+    <string name="point_camera">Richt de camera op de uitnodigingscode.</string>
+    <string name="paste_instead">Liever een link plakken</string>
+    <string name="camera_denied">Camera niet toegestaan</string>
+    <string name="camera_denied_hint">tincr heeft de camera alleen nodig om de uitnodigingscode te scannen. Je kunt dit toestaan in de instellingen of de uitnodigingslink plakken.</string>
+    <string name="open_settings">Instellingen openen</string>
+    <string name="paste_link">Link plakken</string>
+
+    <string name="join_incomplete">Dit is geen volledige uitnodigingslink. Kopieer de hele link opnieuw.</string>
+    <string name="join_refused">Deelnemen is niet gelukt. Probeer het opnieuw. Als het weer mislukt, is de uitnodiging waarschijnlijk al gebruikt of verlopen. Vraag om een nieuwe.</string>
+    <string name="join_unreachable">De andere computer is niet bereikbaar. Controleer je internetverbinding of vraag of hij aanstaat. Je uitnodiging blijft geldig.</string>
+    <string name="join_offline">Je bent offline. Maak verbinding met internet en probeer het opnieuw.</string>
+    <string name="join_no_address">Deze uitnodiging bevat geen adres voor dit apparaat. Vraag om een nieuwe en laat dit bericht zien.</string>
+    <string name="join_unusable">Deze uitnodiging werkt niet op dit apparaat. Vraag om een nieuwe en laat dit bericht zien.</string>
+    <string name="join_failed">Deelnemen is niet gelukt. Probeer het opnieuw. Vraag om een nieuwe uitnodiging als het weer mislukt.</string>
+    <string name="not_left">Het netwerk verlaten is niet gelukt. Probeer het opnieuw of start de telefoon eerst opnieuw op.</string>
+
+    <string name="network">Netwerk</string>
+    <string name="address">Adres</string>
+    <string name="invited_by">Uitgenodigd door</string>
+    <string name="unknown">onbekend</string>
+    <string name="your_network">je netwerk</string>
+    <string name="log">Logboek</string>
+    <string name="leave_this">Dit netwerk verlaten</string>
+    <string name="leaving">Bezig met verlaten…</string>
+    <string name="leave_title">%s verlaten?</string>
+    <string name="leave_hint">De apparaten daar zijn dan niet meer bereikbaar. Om terug te keren heb je een nieuwe uitnodiging nodig.</string>
+    <string name="leave">Verlaten</string>
+    <string name="stay">Blijven</string>
+
+    <string name="vpn_on">De VPN staat aan</string>
+    <string name="vpn_sleeping">Gereed, spaart de batterij</string>
+    <string name="vpn_starting">Starten…</string>
+    <string name="turn_off">Uitzetten</string>
+</resources>

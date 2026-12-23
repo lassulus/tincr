@@ -34,6 +34,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -54,15 +55,15 @@ fun OnboardingScreen(onScan: () -> Unit, onLink: () -> Unit) {
                 contentAlignment = Alignment.Center,
             ) { Icon(painterResource(R.drawable.ic_mesh), null, Modifier.size(64.dp), tint = Color.White) }
             Spacer(Modifier.height(20.dp))
-            Title("Welcome to tincr")
+            Title(stringResource(R.string.welcome))
             Spacer(Modifier.height(10.dp))
-            Muted("Someone in your family or team can invite you to their network.")
+            Muted(stringResource(R.string.welcome_hint))
         }
         Column(Modifier.padding(vertical = 24.dp), Arrangement.spacedBy(14.dp)) {
-            BigButton("Scan invitation code", Icons.Filled.QrCodeScanner, primary = true, onScan)
-            BigButton("I got an invitation link", Icons.Filled.Link, primary = false, onLink)
+            BigButton(stringResource(R.string.scan_invitation), Icons.Filled.QrCodeScanner, primary = true, onScan)
+            BigButton(stringResource(R.string.got_link), Icons.Filled.Link, primary = false, onLink)
         }
-        Muted("No account. No sign-up. The invitation is all you need.")
+        Muted(stringResource(R.string.no_account))
     }
 }
 
@@ -82,40 +83,40 @@ fun JoinScreen(
     ScrollPage(Modifier.fullScreen()) {
         BackTitle(
             when {
-                complete -> "Join this network?"
-                current == null -> "Join a network"
-                else -> "Join another network"
+                complete -> stringResource(R.string.join_this)
+                current == null -> stringResource(R.string.join_a)
+                else -> stringResource(R.string.join_another)
             },
             onBack,
         )
         Spacer(Modifier.height(20.dp))
         if (current != null) {
-            Muted("This device is in $current and can only be in one network. It leaves $current once it has joined the new one.")
+            Muted(stringResource(R.string.one_network, current))
             Spacer(Modifier.height(16.dp))
         }
         if (!complete) {
-            Muted("Paste the invitation link. It looks like tinc://join/… and works once.")
+            Muted(stringResource(R.string.paste_hint))
             Spacer(Modifier.height(20.dp))
         }
         OutlinedTextField(
             state.link, onLink, Modifier.fillMaxWidth(), enabled = state.step == JoinStep.IDLE, singleLine = true,
-            label = { Text("Invitation link") }, isError = state.error != null,
+            label = { Text(stringResource(R.string.invitation_link)) }, isError = state.error != null,
             supportingText = { state.error?.let { ErrorText(it) } },
         )
         Spacer(Modifier.height(20.dp))
         if (state.step == JoinStep.IDLE) {
             BigButton(
-                if (current == null) "Join network" else "Join and leave $current",
+                if (current == null) stringResource(R.string.join) else stringResource(R.string.join_and_leave, current),
                 Icons.Filled.Link, primary = true, onJoin,
             )
             Spacer(Modifier.height(14.dp))
-            BigButton("Scan a code instead", Icons.Filled.QrCodeScanner, primary = false, onScan)
+            BigButton(stringResource(R.string.scan_instead), Icons.Filled.QrCodeScanner, primary = false, onScan)
         } else {
             CircularProgressIndicator()
             Spacer(Modifier.height(12.dp))
-            Muted("Joining…")
+            Muted(stringResource(R.string.joining))
             Spacer(Modifier.height(20.dp))
-            BigButton("Cancel", Icons.Filled.Close, primary = false, onBack)
+            BigButton(stringResource(R.string.cancel), Icons.Filled.Close, primary = false, onBack)
         }
     }
 }
@@ -123,7 +124,7 @@ fun JoinScreen(
 @Composable
 fun ErrorText(error: JoinError) {
     Column {
-        Text(error.text, color = palette.red, fontSize = 16.sp, lineHeight = 22.sp)
+        Text(stringResource(error.text), color = palette.red, fontSize = 16.sp, lineHeight = 22.sp)
         Details(error.details)
     }
 }
@@ -134,17 +135,17 @@ fun ErrorText(error: JoinError) {
 fun ScanScreen(wrongCode: Boolean, onCode: (String) -> Unit, onLink: () -> Unit, onBack: () -> Unit) {
     var works by remember { mutableStateOf(true) }
     val (hint, color) = when {
-        !works -> "The camera does not work. Maybe another app is using it." to palette.red
-        wrongCode -> "This is not an invitation code." to palette.red
-        else -> "Point the camera at the invitation code." to palette.text
+        !works -> stringResource(R.string.camera_broken) to palette.red
+        wrongCode -> stringResource(R.string.wrong_code) to palette.red
+        else -> stringResource(R.string.point_camera) to palette.text
     }
     Column(Modifier.fullScreen().fillMaxSize()) {
         Camera(onCode, { works = it }, Modifier.weight(1f).fillMaxWidth())
         Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Text(hint, color = color, fontSize = 17.sp, lineHeight = 22.sp)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                TextButton(onLink) { Text("Paste a link instead") }
-                TextButton(onBack) { Text("Cancel") }
+                TextButton(onLink) { Text(stringResource(R.string.paste_instead)) }
+                TextButton(onBack) { Text(stringResource(R.string.cancel)) }
             }
         }
     }
@@ -180,14 +181,9 @@ private fun Camera(onCode: (String) -> Unit, onWorks: (Boolean) -> Unit, modifie
 fun CameraDeniedDialog(onSettings: () -> Unit, onLink: () -> Unit, onDismiss: () -> Unit) {
     AlertDialog(
         onDismiss,
-        title = { Text("Camera not allowed") },
-        text = {
-            Text(
-                "tincr needs the camera only to scan the invitation code. " +
-                    "You can allow it in the settings, or paste the invitation link instead.",
-            )
-        },
-        confirmButton = { TextButton(onSettings) { Text("Open settings") } },
-        dismissButton = { TextButton(onLink) { Text("Paste a link") } },
+        title = { Text(stringResource(R.string.camera_denied)) },
+        text = { Text(stringResource(R.string.camera_denied_hint)) },
+        confirmButton = { TextButton(onSettings) { Text(stringResource(R.string.open_settings)) } },
+        dismissButton = { TextButton(onLink) { Text(stringResource(R.string.paste_link)) } },
     )
 }

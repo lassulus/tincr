@@ -1,0 +1,103 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tab_home">Home</string>
+    <string name="devices">Devices</string>
+    <string name="help">Help</string>
+    <string name="settings">Settings</string>
+    <string name="back">Back</string>
+    <string name="cancel">Cancel</string>
+    <string name="details">Details</string>
+
+    <string name="connected">You’re connected</string>
+    <string name="connecting">Connecting…</string>
+    <string name="sleeping">Ready</string>
+    <string name="off">Not connected</string>
+    <string name="connected_all">The other devices can be reached.</string>
+    <string name="connected_some">The devices that are online can be reached.</string>
+    <string name="everything_else_works">Everything else works as usual.</string>
+    <string name="connecting_hint">This usually takes a few seconds.</string>
+    <string name="keeps_trying">tincr keeps trying.</string>
+    <string name="sleeping_hint">Saving battery. The other devices are reached as soon as you need them.</string>
+    <string name="off_hint">Tap the button to connect.</string>
+    <string name="devices_online">%1$d of %2$d devices online</string>
+    <plurals name="device_count">
+        <item quantity="one">%d device</item>
+        <item quantity="other">%d devices</item>
+    </plurals>
+    <string name="copy_hint">Tap a device to copy its address.</string>
+    <string name="copied">%s copied</string>
+    <string name="this_device">This device</string>
+    <string name="online">online</string>
+    <string name="offline">offline</string>
+
+    <string name="help_text">If something doesn’t work, share a help report with the person who invited you. It contains the app’s log, with the names and internet addresses of devices in your network.</string>
+    <string name="share_report">Share help report</string>
+    <string name="report_subject">tincr help report</string>
+
+    <string name="no_internet">No internet connection</string>
+    <string name="no_internet_hint">The network will reconnect by itself when you’re back online.</string>
+    <string name="unreachable">No device can be reached</string>
+    <string name="unreachable_hint">They may be switched off, or your internet connection does not let tincr through.</string>
+    <string name="lockdown">Android blocks the internet</string>
+    <string name="lockdown_hint">Open the VPN settings and turn off “Block connections without VPN”.</string>
+    <string name="denied">Android did not allow the VPN</string>
+    <string name="denied_hint">tincr needs this permission. Tap the button again and choose OK. If you were not asked, another app is set as Always-on VPN. Turn that off in the VPN settings.</string>
+    <string name="revoked">The VPN was turned off</string>
+    <string name="revoked_hint">Either in Android’s settings or because another VPN app took over. Tap the button to turn it on again.</string>
+    <string name="stopped">The VPN turned itself off</string>
+    <string name="stopped_hint">Tap the button to try again. If it keeps happening, share a help report.</string>
+    <string name="open_vpn_settings">Open VPN settings</string>
+
+    <string name="welcome">Welcome to tincr</string>
+    <string name="welcome_hint">Someone in your family or team can invite you to their network.</string>
+    <string name="scan_invitation">Scan invitation code</string>
+    <string name="got_link">I got an invitation link</string>
+    <string name="no_account">No account. No sign-up. The invitation is all you need.</string>
+
+    <string name="join_this">Join this network?</string>
+    <string name="join_a">Join a network</string>
+    <string name="join_another">Join another network</string>
+    <string name="one_network">This device is in %1$s and can only be in one network. It leaves %1$s once it has joined the new one.</string>
+    <string name="paste_hint">Paste the invitation link. It looks like tinc://join/… and works once.</string>
+    <string name="invitation_link">Invitation link</string>
+    <string name="join">Join network</string>
+    <string name="join_and_leave">Join and leave %s</string>
+    <string name="scan_instead">Scan a code instead</string>
+    <string name="joining">Joining…</string>
+
+    <string name="camera_broken">The camera does not work. Maybe another app is using it.</string>
+    <string name="wrong_code">This is not an invitation code.</string>
+    <string name="point_camera">Point the camera at the invitation code.</string>
+    <string name="paste_instead">Paste a link instead</string>
+    <string name="camera_denied">Camera not allowed</string>
+    <string name="camera_denied_hint">tincr needs the camera only to scan the invitation code. You can allow it in the settings, or paste the invitation link instead.</string>
+    <string name="open_settings">Open settings</string>
+    <string name="paste_link">Paste a link</string>
+
+    <string name="join_incomplete">This is not a complete invitation link. Copy the whole link again.</string>
+    <string name="join_refused">Joining didn’t work. Try again. If it fails again, the invitation was probably used already or has expired. Ask for a new one.</string>
+    <string name="join_unreachable">Can’t reach the other computer. Check your internet connection, or ask whether it is switched on. Your invitation still works.</string>
+    <string name="join_offline">You’re offline. Connect to the internet and try again.</string>
+    <string name="join_no_address">This invitation has no address for this device. Ask for a new one and show them this message.</string>
+    <string name="join_unusable">This invitation can’t work on this device. Ask for a new one and show them this message.</string>
+    <string name="join_failed">Joining didn’t work. Try again. If it fails again, ask for a new invitation.</string>
+    <string name="not_left">Leaving didn’t work. Try again, or restart the phone first.</string>
+
+    <string name="network">Network</string>
+    <string name="address">Address</string>
+    <string name="invited_by">Invited by</string>
+    <string name="unknown">unknown</string>
+    <string name="your_network">your network</string>
+    <string name="log">Log</string>
+    <string name="leave_this">Leave this network</string>
+    <string name="leaving">Leaving…</string>
+    <string name="leave_title">Leave %s?</string>
+    <string name="leave_hint">The devices there can no longer be reached. To come back, you need a new invitation.</string>
+    <string name="leave">Leave</string>
+    <string name="stay">Stay</string>
+
+    <string name="vpn_on">The VPN is on</string>
+    <string name="vpn_sleeping">Ready, saving battery</string>
+    <string name="vpn_starting">Starting…</string>
+    <string name="turn_off">Turn off</string>
+</resources>

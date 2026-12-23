@@ -1,0 +1,103 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tab_home">Inicio</string>
+    <string name="devices">Dispositivos</string>
+    <string name="help">Ayuda</string>
+    <string name="settings">Ajustes</string>
+    <string name="back">Atrás</string>
+    <string name="cancel">Cancelar</string>
+    <string name="details">Detalles</string>
+
+    <string name="connected">Conexión establecida</string>
+    <string name="connecting">Conectando…</string>
+    <string name="sleeping">Listo</string>
+    <string name="off">Desconectado</string>
+    <string name="connected_all">Puedes acceder a los demás dispositivos.</string>
+    <string name="connected_some">Puedes acceder a los dispositivos que están en línea.</string>
+    <string name="everything_else_works">Todo lo demás funciona como siempre.</string>
+    <string name="connecting_hint">Suele tardar unos segundos.</string>
+    <string name="keeps_trying">tincr sigue intentándolo.</string>
+    <string name="sleeping_hint">tincr ahorra batería. Podrás acceder a los demás dispositivos en cuanto los necesites.</string>
+    <string name="off_hint">Toca el botón para conectarte.</string>
+    <string name="devices_online">Dispositivos en línea: %1$d de %2$d</string>
+    <plurals name="device_count">
+        <item quantity="one">%d dispositivo</item>
+        <item quantity="other">%d dispositivos</item>
+    </plurals>
+    <string name="copy_hint">Toca un dispositivo para copiar su dirección.</string>
+    <string name="copied">%s copiado</string>
+    <string name="this_device">Este dispositivo</string>
+    <string name="online">en línea</string>
+    <string name="offline">sin conexión</string>
+
+    <string name="help_text">Si algo no funciona, comparte un informe de errores con la persona que te invitó. Contiene el registro de la aplicación, con los nombres y las direcciones de Internet de los dispositivos de tu red.</string>
+    <string name="share_report">Compartir informe de errores</string>
+    <string name="report_subject">Informe de errores de tincr</string>
+
+    <string name="no_internet">Sin conexión a Internet</string>
+    <string name="no_internet_hint">La red se volverá a conectar automáticamente cuando recuperes la conexión.</string>
+    <string name="unreachable">Ningún dispositivo disponible</string>
+    <string name="unreachable_hint">Puede que los dispositivos estén apagados o que tu conexión a Internet no deje pasar a tincr.</string>
+    <string name="lockdown">Android bloquea Internet</string>
+    <string name="lockdown_hint">Abre los ajustes de VPN y desactiva «Bloquear conexiones sin VPN».</string>
+    <string name="denied">Android no ha permitido la VPN</string>
+    <string name="denied_hint">tincr necesita este permiso. Vuelve a tocar el botón y elige «Aceptar». Si Android no te ha preguntado nada, otra aplicación está configurada como «VPN siempre activada». Desactiva esa opción en los ajustes de VPN.</string>
+    <string name="revoked">La VPN se ha desactivado</string>
+    <string name="revoked_hint">Se desactivó en los ajustes de Android u otra aplicación de VPN ha ocupado su lugar. Toca el botón para volver a activarla.</string>
+    <string name="stopped">La VPN se ha desactivado sola</string>
+    <string name="stopped_hint">Toca el botón para volver a intentarlo. Si sigue ocurriendo, comparte un informe de errores.</string>
+    <string name="open_vpn_settings">Abrir los ajustes de VPN</string>
+
+    <string name="welcome">Te damos la bienvenida a tincr</string>
+    <string name="welcome_hint">Alguien de tu familia o de tu equipo puede invitarte a su red.</string>
+    <string name="scan_invitation">Escanear código de invitación</string>
+    <string name="got_link">Tengo un enlace de invitación</string>
+    <string name="no_account">Sin cuenta. Sin registro. Solo necesitas la invitación.</string>
+
+    <string name="join_this">¿Unirte a esta red?</string>
+    <string name="join_a">Unirse a una red</string>
+    <string name="join_another">Unirse a otra red</string>
+    <string name="one_network">Este dispositivo está en %1$s y solo puede estar en una red. Saldrá de %1$s en cuanto se una a la nueva.</string>
+    <string name="paste_hint">Pega el enlace de invitación. Tiene la forma tinc://join/… y funciona una sola vez.</string>
+    <string name="invitation_link">Enlace de invitación</string>
+    <string name="join">Unirse a la red</string>
+    <string name="join_and_leave">Unirse y salir de %s</string>
+    <string name="scan_instead">Escanear un código</string>
+    <string name="joining">Uniéndose…</string>
+
+    <string name="camera_broken">La cámara no funciona. Puede que otra aplicación la esté usando.</string>
+    <string name="wrong_code">Este no es un código de invitación.</string>
+    <string name="point_camera">Apunta la cámara al código de invitación.</string>
+    <string name="paste_instead">Pegar un enlace</string>
+    <string name="camera_denied">Cámara no permitida</string>
+    <string name="camera_denied_hint">tincr solo necesita la cámara para escanear el código de invitación. Puedes permitirla en los ajustes o pegar el enlace de invitación.</string>
+    <string name="open_settings">Abrir ajustes</string>
+    <string name="paste_link">Pegar un enlace</string>
+
+    <string name="join_incomplete">Este enlace de invitación no está completo. Vuelve a copiar el enlace entero.</string>
+    <string name="join_refused">No has podido unirte a la red. Inténtalo de nuevo. Si vuelve a fallar, es probable que la invitación ya se haya usado o haya caducado. Pide una nueva.</string>
+    <string name="join_unreachable">No se puede acceder al otro dispositivo. Comprueba tu conexión a Internet o pregunta si está encendido. Tu invitación sigue siendo válida.</string>
+    <string name="join_offline">No tienes conexión. Conéctate a Internet e inténtalo de nuevo.</string>
+    <string name="join_no_address">Esta invitación no incluye una dirección para este dispositivo. Pide una nueva y muestra este mensaje.</string>
+    <string name="join_unusable">Esta invitación no funciona en este dispositivo. Pide una nueva y muestra este mensaje.</string>
+    <string name="join_failed">No has podido unirte a la red. Inténtalo de nuevo. Si vuelve a fallar, pide una nueva invitación.</string>
+    <string name="not_left">No se ha podido salir de la red. Inténtalo de nuevo o reinicia antes el teléfono.</string>
+
+    <string name="network">Red</string>
+    <string name="address">Dirección</string>
+    <string name="invited_by">Invitación de</string>
+    <string name="unknown">desconocido</string>
+    <string name="your_network">tu red</string>
+    <string name="log">Registro</string>
+    <string name="leave_this">Salir de esta red</string>
+    <string name="leaving">Saliendo…</string>
+    <string name="leave_title">¿Salir de %s?</string>
+    <string name="leave_hint">Ya no podrás acceder a los dispositivos de esa red. Para volver, necesitarás una nueva invitación.</string>
+    <string name="leave">Salir</string>
+    <string name="stay">Quedarse</string>
+
+    <string name="vpn_on">La VPN está activada</string>
+    <string name="vpn_sleeping">Lista, ahorrando batería</string>
+    <string name="vpn_starting">Iniciando…</string>
+    <string name="turn_off">Desactivar</string>
+</resources>
