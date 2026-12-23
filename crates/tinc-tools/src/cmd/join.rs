@@ -275,6 +275,7 @@ pub fn join(url: &str, mode: &Mode<'_>) -> Result<(), CmdError> {
     let mut data: Vec<u8> = Vec::new(); // accumulated type-0 records
     // Set once the inviter has our cookie, which ties the invitation to our key.
     let mut advice: Option<&str> = None;
+    let mut answered = false;
     let deadline = Instant::now() + EXCHANGE_TIMEOUT;
     let mut invited: Option<Invited> = None;
     let mut chunk = vec![0u8; 4096];
@@ -345,16 +346,19 @@ pub fn join(url: &str, mode: &Mode<'_>) -> Result<(), CmdError> {
             )
         })?;
         if n == 0 {
-            // The daemon turns down an invitation before it sends anything.
-            if advice.is_none() || !data.is_empty() {
+            // The daemon turns down the cookie without a word, which looks the
+            // same as one that just stops.
+            if advice.is_none() || answered {
                 return Err(lost(advice, "The inviter hung up.".into()));
             }
             return Err(CmdError::JoinRefused(
-                "The inviter refused the invitation. It has expired, or another device \
-                 used it. If trying again does not help, ask for a new one."
+                "The inviter hung up without giving a reason. Try the same command again. \
+                 If that does not help, the invitation was probably used already or has \
+                 expired. Ask for a new one."
                     .into(),
             ));
         }
+        answered = advice.is_some();
         buf.extend_from_slice(&chunk[..n]);
     }
 

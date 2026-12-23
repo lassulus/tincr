@@ -152,7 +152,7 @@ fn tinc_join_consumes_invitation() {
 }
 
 /// `tinc join` through a proxy that drops the connection instead of
-/// passing on the first bytes alice sends once `cut` holds.
+/// passing on a whole record once `cut` holds.
 fn join_cut_off(alice: &Node, url: &str, paths: &Paths, cut: impl Fn() -> bool) -> CmdError {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -167,6 +167,7 @@ fn join_cut_off(alice: &Node, url: &str, paths: &Paths, cut: impl Fn() -> bool) 
         loop {
             let n = (&server).read(&mut buf).unwrap();
             if n == 0 || cut() {
+                (&client).write_all(&buf[..n.min(10)]).unwrap();
                 break;
             }
             (&client).write_all(&buf[..n]).unwrap();
@@ -179,19 +180,21 @@ fn join_cut_off(alice: &Node, url: &str, paths: &Paths, cut: impl Fn() -> bool) 
     err
 }
 
-/// Alice has registered bob, but he does not know. The same device can
-/// finish the join, another one with the same link cannot.
+/// First bob misses the config, then that alice has registered him. The same
+/// device can finish the join, another one with the same link cannot.
 #[test]
-fn join_cut_off_before_the_ack_arrives() {
+fn join_cut_off_twice_goes_on() {
     let tmp = tmp!("cutack");
     let mut alice = Node::new(tmp.path(), "alice", 0xAA);
     alice.write_config_multi(&[], &[]);
     alice.start();
-    let (url, _) = invite_bob(&alice);
+    let (url, invitation_file) = invite_bob(&alice);
     let hosts_bob = alice.confbase.join("hosts/bob");
     let bob = cli_paths(tmp.path().join("bob"));
     let thief = cli_paths(tmp.path().join("thief"));
 
+    let err = join_cut_off(&alice, &url, &bob, || !invitation_file.exists());
+    assert_eq!(err.exit_status(), 1, "not a refusal: {err}");
     let err = join_cut_off(&alice, &url, &bob, || hosts_bob.exists());
     assert_eq!(err.exit_status(), 1, "not a refusal: {err}");
     assert!(!bob.tinc_conf().exists());

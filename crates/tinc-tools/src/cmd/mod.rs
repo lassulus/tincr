@@ -86,7 +86,8 @@ pub enum CmdError {
     #[error("{0}")]
     JoinUnreachable(String),
 
-    /// The inviter hung up on the invitation. Most likely it is used up.
+    /// The inviter has another key, or hung up without a word. Most likely the
+    /// invitation is used up, but the inviter may just have stopped.
     #[error("{0}")]
     JoinRefused(String),
 }

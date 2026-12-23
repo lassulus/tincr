@@ -215,6 +215,8 @@ or a key written to stdout.
 The exit status is 2 if the inviter could not be reached, so that the
 invitation is still good, 3 if the inviter refused it, most likely because
 it is used up or has expired, and 1 for other errors.
+An inviter that stops in the middle of a join can look like a refusal, so try
+again before asking for a new invitation.
 .El
 .Ss Daemon control
 .Bl -tag -width Ds
