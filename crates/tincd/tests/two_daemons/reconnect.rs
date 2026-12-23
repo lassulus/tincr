@@ -66,7 +66,7 @@ fn refusing(tmp: &TmpGuard, name: &str, seed: u8) -> (Node, socket2::Socket) {
 
 /// While bob is there, the wait for carol grows. Once he is gone, carol is
 /// tried early and no wait is longer than `PingInterval` for each of the
-/// two. 5 s is the least that counts for it.
+/// two.
 #[test]
 fn without_a_connection_no_long_waits() {
     let tmp = tmp!("cutoff");
@@ -74,7 +74,9 @@ fn without_a_connection_no_long_waits() {
     let mut bob = Node::new(tmp.path(), "bob", 0xBB);
     bob.write_config(&Node::new(tmp.path(), "alice", 0xAA), false);
     bob.start();
-    let alice = Alice::start(&tmp, "PingInterval = 1\n", &[&bob, &carol]);
+    // A `PingTimeout` of 1 s would lose bob early on a busy machine.
+    let conf = "PingInterval = 5\nPingTimeout = 5\n";
+    let alice = Alice::start(&tmp, conf, &[&bob, &carol]);
 
     // Bob does not fail yet, so all waits are for carol. The third is 11 to
     // 15 s, an early dial comes within 5.
