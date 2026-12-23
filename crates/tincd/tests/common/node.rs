@@ -249,7 +249,7 @@ impl Node {
         }
         let _ = fs::remove_file(&self.socket);
         let _ = fs::remove_file(&self.pidfile);
-        let mut daemon = ChildWithLog::spawn(cmd.spawn().expect("spawn tincd"));
+        let mut daemon = ChildWithLog::spawn(&mut cmd);
         if !daemon.wait_for_socket(&self.socket) {
             return Err(daemon.kill_and_log());
         }

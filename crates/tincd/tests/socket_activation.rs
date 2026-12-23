@@ -8,7 +8,7 @@ use std::net::TcpListener;
 use std::net::TcpStream;
 use std::path::Path;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::Command;
 use std::time::Duration;
 
 #[macro_use]
@@ -50,8 +50,8 @@ fn spawn_activated(activator: &Path, tmp: &common::TmpGuard) -> (ChildWithLog, u
             .unwrap()
             .port();
         // No -D: LISTEN_PID alone must keep tincd in the foreground.
-        let child: Child = Command::new(activator)
-            .arg("-l")
+        let mut cmd = Command::new(activator);
+        cmd.arg("-l")
             .arg(format!("127.0.0.1:{port}"))
             .arg("--now")
             .arg("--")
@@ -62,11 +62,8 @@ fn spawn_activated(activator: &Path, tmp: &common::TmpGuard) -> (ChildWithLog, u
             .arg(&pidfile)
             .arg("--socket")
             .arg(&socket)
-            .env("RUST_LOG", "tincd=debug")
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("spawn systemd-socket-activate");
-        let mut child = ChildWithLog::spawn(child);
+            .env("RUST_LOG", "tincd=debug");
+        let mut child = ChildWithLog::spawn(&mut cmd);
         if child.wait_for_socket(&socket) {
             return (child, port);
         }

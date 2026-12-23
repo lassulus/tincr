@@ -238,12 +238,8 @@ fn unknown_user_fails() {
 fn mlock_flag_locks_or_fails_loudly() {
     let tmp = tmp!("dash-L");
     let node = testnode(tmp.path());
-    let child = tincd_at(&node.confbase, &node.pidfile, &node.socket)
-        .arg("-L")
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut child = ChildWithLog::spawn(child);
+    let mut child =
+        ChildWithLog::spawn(tincd_at(&node.confbase, &node.pidfile, &node.socket).arg("-L"));
     let started = child.wait_for_socket(&node.socket);
     let exited = child.child.try_wait().unwrap();
     let log = child.kill_and_log();
