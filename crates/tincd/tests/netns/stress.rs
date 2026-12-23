@@ -212,8 +212,7 @@ fn stress_handshake_under_loss() {
     };
     let tmp = tmp!("hsloss");
     let _netem = Netem::apply("lo", "loss 20%");
-    // PingTimeout 1 would race the kernel's 1s SYN retransmit.
-    let mut pair = TunPair::new(netns, &tmp, "PingTimeout = 5\nPingInterval = 5");
+    let mut pair = TunPair::new(netns, &tmp, "PingInterval = 5");
     pair.bob.write_config(&pair.alice, false);
     pair.bob.start();
     pair.alice.write_config(&pair.bob, true);

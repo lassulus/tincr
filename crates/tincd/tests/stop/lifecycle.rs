@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use super::common::{poll_until, read_cookie, read_tcp_addr, read_to_eof, tincd_at};
+use super::common::{Node, poll_until, read_cookie, read_tcp_addr, read_to_eof, tincd_at};
 use super::testnode;
 use std::fs;
 use std::io;
@@ -205,7 +205,8 @@ fn second_daemon_on_same_socket_is_refused() {
 #[test]
 fn responsive_after_timer_rearm() {
     let tmp = tmp!("alive");
-    let mut node = testnode(tmp.path());
+    let mut node = Node::new(tmp.path(), "testnode", 0x42).with_conf("PingTimeout = 1\n");
+    node.write_config_multi(&[], &[]);
     node.start();
     thread::sleep(Duration::from_secs(2));
     node.assert_alive();

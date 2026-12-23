@@ -238,10 +238,10 @@ fn transitive_edge_makes_node_reachable() {
 /// win over a stale one, even where the name tie-break would keep it.
 #[test]
 fn stale_conn_loses_to_redial() {
-    let (mut peer, _listener) = PeerFixture::spawn_dialled("stale-redial", "");
+    let (mut peer, _listener) = PeerFixture::spawn_dialled("stale-redial", "PingTimeout = 1\n");
     activate(&mut peer);
     let _ = peer.drain_records(200);
-    // Past PingTimeout (1 s), so the old conn is no longer a simultaneous dial.
+    // Past `PingTimeout`, so the old conn is no longer a simultaneous dial.
     thread::sleep(Duration::from_millis(1500));
 
     let fresh = TcpStream::connect(peer.node.tcp_addr()).expect("TCP connect");

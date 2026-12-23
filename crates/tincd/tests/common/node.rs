@@ -39,9 +39,7 @@ pub struct Node {
     pub socket: PathBuf,
     /// TCP/UDP listen port; 0 until the first `start()`.
     pub port: u16,
-    /// Extra `tinc.conf` lines. They precede the `PingTimeout = 1`
-    /// default, and tinc-conf is first-occurrence-wins, so they can
-    /// override it.
+    /// Extra `tinc.conf` lines.
     pub extra_conf: String,
     /// Extra lines in `hosts/SELF`, also written to every peer's copy.
     pub host_conf: String,
@@ -160,7 +158,6 @@ impl Node {
             writeln!(tinc_conf, "ConnectTo = {}", peer.name).unwrap();
         }
         tinc_conf.push_str(&self.extra_conf);
-        tinc_conf.push_str("PingTimeout = 1\n");
         fs::write(self.confbase.join("tinc.conf"), tinc_conf).unwrap();
 
         let mut own_host = format!("Port = {}\n", self.port);

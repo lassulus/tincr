@@ -409,9 +409,7 @@ fn ondemand_idle_cost() {
         .and_then(|s| s.parse().ok())
         .unwrap_or(60);
     let tmp = tmp!("ondemand-cost");
-    // Defaults: PingInterval 60, PingTimeout 5 (beats the rig's 1).
-    let defaults = "AutoConnect = no\nPingTimeout = 5\n";
-    let mut pair = TunPair::new(netns, &tmp, defaults);
+    let mut pair = TunPair::new(netns, &tmp, "AutoConnect = no\n");
     pair.start_direct();
     pair.wait_validkey();
     thread::sleep(Duration::from_secs(2));
@@ -420,7 +418,7 @@ fn ondemand_idle_cost() {
 
     let dir = tmp.path().join("sleepy");
     let mut alice = tun_node(&dir, "alice", 0xCA, "tinc0")
-        .with_conf(defaults)
+        .with_conf("AutoConnect = no\n")
         .with_conf("OnDemand = yes\nIdleTimeout = 300\n");
     alice.write_config(&pair.bob, true);
     alice.start();
@@ -476,8 +474,7 @@ impl NearFar {
             String::from_utf8_lossy(&out.stderr)
         );
 
-        // PingTimeout 5: the rig's 1 s would time out the far handshake.
-        let quiet = "AutoConnect = no\nPingTimeout = 5\n";
+        let quiet = "AutoConnect = no\n";
         let mut pair = TunPair::new(netns, tmp, quiet);
         pair.alice = pair
             .alice

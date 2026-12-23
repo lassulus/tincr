@@ -110,16 +110,10 @@ fn position(events: &[Event], script: &str, node: &str) -> usize {
         .unwrap_or_else(|| panic!("no {script} for {node:?} in {events:#?}"))
 }
 
-/// Scripts fork/exec inside the event loop; under load that can eat
-/// the default 1s `PingTimeout` mid-handshake.
-fn node(dir: &Path, name: &str, seed: u8) -> Node {
-    Node::new(dir, name, seed).with_conf("PingTimeout = 3")
-}
-
 #[test]
 fn tinc_up_then_own_subnet_up() {
     let tmp = tmp!("startup");
-    let mut alice = node(tmp.path(), "alice", 0xA1)
+    let mut alice = Node::new(tmp.path(), "alice", 0xA1)
         .subnet("10.0.1.0/24#5")
         .subnet("fec0::/64");
     alice.write_config_multi(&[], &[]);
@@ -149,8 +143,8 @@ fn tinc_up_then_own_subnet_up() {
 #[test]
 fn host_up_order_on_connect() {
     let tmp = tmp!("connect");
-    let mut alice = node(tmp.path(), "alice", 0xA2).subnet("10.0.1.0/24");
-    let mut bob = node(tmp.path(), "bob", 0xB2).subnet("10.0.2.0/24");
+    let mut alice = Node::new(tmp.path(), "alice", 0xA2).subnet("10.0.1.0/24");
+    let mut bob = Node::new(tmp.path(), "bob", 0xB2).subnet("10.0.2.0/24");
     bob.write_config(&alice, false);
     bob.start();
     alice.write_config(&bob, true);
@@ -177,8 +171,8 @@ fn host_up_order_on_connect() {
 #[test]
 fn host_down_order_on_disconnect() {
     let tmp = tmp!("disconnect");
-    let mut alice = node(tmp.path(), "alice", 0xA3).subnet("10.0.1.0/24");
-    let mut bob = node(tmp.path(), "bob", 0xB3).subnet("10.0.2.0/24");
+    let mut alice = Node::new(tmp.path(), "alice", 0xA3).subnet("10.0.1.0/24");
+    let mut bob = Node::new(tmp.path(), "bob", 0xB3).subnet("10.0.2.0/24");
     bob.write_config(&alice, false);
     bob.start();
     alice.write_config(&bob, true);
@@ -206,8 +200,8 @@ fn host_down_order_on_disconnect() {
 #[test]
 fn down_hooks_then_tinc_down_on_shutdown() {
     let tmp = tmp!("shutdown");
-    let mut alice = node(tmp.path(), "alice", 0xA4).subnet("10.0.1.0/24");
-    let mut bob = node(tmp.path(), "bob", 0xB4).subnet("10.0.2.0/24");
+    let mut alice = Node::new(tmp.path(), "alice", 0xA4).subnet("10.0.1.0/24");
+    let mut bob = Node::new(tmp.path(), "bob", 0xB4).subnet("10.0.2.0/24");
     bob.write_config(&alice, false);
     bob.start();
     alice.write_config(&bob, true);

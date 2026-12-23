@@ -74,9 +74,7 @@ fn without_a_connection_no_long_waits() {
     let mut bob = Node::new(tmp.path(), "bob", 0xBB);
     bob.write_config(&Node::new(tmp.path(), "alice", 0xAA), false);
     bob.start();
-    // A `PingTimeout` of 1 s would lose bob early on a busy machine.
-    let conf = "PingInterval = 5\nPingTimeout = 5\n";
-    let alice = Alice::start(&tmp, conf, &[&bob, &carol]);
+    let alice = Alice::start(&tmp, "PingInterval = 5\n", &[&bob, &carol]);
 
     // Bob does not fail yet, so all waits are for carol. The third is 11 to
     // 15 s, an early dial comes within 5.
