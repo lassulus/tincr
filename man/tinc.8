@@ -148,75 +148,60 @@ followed by
 Generate an invitation URL for
 .Ar NODE
 and print it to stdout.
-On a terminal, also show it as a link and a QR code for the Android app,
-provided that the invitation has an
-.Li Ifconfig = Ar ADDRESS Ns / Ns Ar PREFIX
-line.
-The app takes the phone's address from there and cannot join without it.
-The phone also needs a
-.Li Subnet
-line with that address, or it connects but gets no traffic.
-Let the
+On a terminal, also show a QR code for the Android app if the
 .Pa invitation-created
-script add both, see below.
+script adds an address for the phone, as described in
+.Pa docs/ANDROID.md .
+Lines that this script appends to
+.Ev INVITATION_FILE
+(Subnet, Ifconfig, Route, ...) become part of the configuration of
+.Ar NODE .
+.Pp
 Each
 .Fl e
-is stored in the invitation and exported to the
+is passed on to the
 .Pa invitation-created
 and
 .Pa invitation-accepted
-scripts, e.g.\&
+scripts, for example
 .Li -e OWNER=alice
-for a script that records who a node belongs to.
-The invitee never sees these values.
+to record who a node belongs to.
+It is not sent to the new node.
+.Pp
 With
 .Fl -replace ,
-.Ar NODE
-must already exist.
-Its current Ed25519 key is pinned in the invitation, and the device
-that joins takes over the name while the rest of the host file
-(Subnet, Address, ...) is kept.
-The join fails if the key changed in the meantime.
-Any live connection of the old device is closed.
-Both invitation scripts see the replaced key in
-.Ev REPLACE .
-Lines that an
-.Pa invitation-created
-script appends to
-.Ev INVITATION_FILE
-(Subnet, Ifconfig, Route, ...) are placed in the section for
+a new device takes over the existing
 .Ar NODE .
+Its name, addresses and other host settings stay, and the old device is
+refused once the new one has joined.
+The scripts find the old key in
+.Ev REPLACE .
 tincr only.
 .It Cm join Oo Fl -identity-only Ns Oo = Ns Ar FILE Oc Oc Op Ar URL
-Join a network using an invitation URL (read from stdin if omitted).
+Join a network using an invitation URL, read from stdin if omitted.
+If a join is interrupted, run the same command again.
+This does not work with a C tinc inviter or a key written to stdout.
+.Pp
 With
-.Fl -identity-only
-no configuration is written.
-A fresh key is registered with the inviter and its private half goes to
-.Ar FILE ,
-or stdout, for hosts whose
-.Pa tinc.conf
-and
-.Pa hosts/
-are deployed by other means.
-Run it where the secret should live, for example inside a secrets
-generator on the admin machine, and point
+.Fl -identity-only ,
+only register a new key with the inviter and write the private key to
+.Ar FILE
+or stdout.
+Use it for hosts whose configuration is deployed by other means, and point
 .Va Ed25519PrivateKeyFile
 at the result.
 .Pp
-If a join is interrupted, run the same command again.
-Until the inviter has confirmed the new node, only its key is on disk, as
-.Pa ed25519_key.priv.pending
-or
-.Ar FILE Ns .pending .
-This works until the invitation expires, but not with a C tinc inviter
-or a key written to stdout.
-.Pp
-The exit status is 2 if the inviter could not be reached, so that the
-invitation is still good, 3 if the inviter refused it, most likely because
-it is used up or has expired, and 1 for other errors.
-An inviter that stops in the middle of a join can look like a refusal, so try
-again before asking for a new invitation.
+Exit status:
+.Bl -tag -width 3n -compact
+.It 1
+Any error not listed below.
+.It 2
+The inviter was not reached.
+The invitation is still good.
+.It 3
+The inviter refused the invitation or hung up.
+Try again, then ask for a new invitation.
+.El
 .El
 .Ss Daemon control
 .Bl -tag -width Ds

@@ -260,6 +260,11 @@ the invitation protocol: a fresh node connects with an invite cookie
 instead of an identity, and the server provisions it with a name,
 keys, and starter host files over the same SPTPS channel.
 
+`tinc join` keeps its new key as `ed25519_key.priv.pending` (or
+`FILE.pending`) until the inviter confirms the node, so that a second
+try uses the same key. `tinc invite --replace` stores the node's current
+key in the invitation, and the join fails if that key has changed since.
+
 ### Doorbell
 
 A node that holds doorbells for sleeping `OnDemand` nodes sets option
