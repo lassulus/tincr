@@ -7,7 +7,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::mem;
 use std::os::fd::AsFd;
@@ -21,13 +21,13 @@ use tinc_proto::{Request, Subnet};
 
 use super::net::directed;
 use super::ondemand::{LOG_TARGET, describe};
-use super::{ConnId, Daemon, TimerWhat, parse_subnets_from_config};
+use super::{ConnId, Daemon, TimerWhat};
 use crate::conn::Doorbell;
 use crate::dispatch::{ConnOptions, DispatchError};
 use crate::event::TimerHandle;
 use crate::graph::NodeId;
-use crate::keys;
 use crate::packet::{ETH_P_IPV6, ethertype};
+use crate::reload;
 use crate::route_decide::{
     ICMP_DEST_UNREACH, ICMP_NET_UNREACH, ICMP6_DST_UNREACH, ICMP6_DST_UNREACH_NOROUTE, RouteResult,
 };
@@ -85,20 +85,18 @@ fn set_keepalive(_fd: impl AsFd, _interval: u32) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
-/// The optional interval argument of `DORMANT`, clamped.
-fn parse_interval(body: &[u8]) -> Result<u32, DispatchError> {
-    let arg = body
-        .split(u8::is_ascii_whitespace)
-        .filter(|t| !t.is_empty())
-        .nth(1);
-    let Some(arg) = arg else {
-        return Ok(KEEPALIVE_DEFAULT);
+/// The interval, clamped, and the sleeper's subnets.
+fn parse_dormant(body: &[u8]) -> Option<(u32, HashSet<Subnet>)> {
+    let mut args = str::from_utf8(body).ok()?.split_ascii_whitespace().skip(1);
+    let interval = match args.next() {
+        None => KEEPALIVE_DEFAULT,
+        Some(secs) => secs
+            .parse::<u32>()
+            .ok()?
+            .clamp(KEEPALIVE_MIN, KEEPALIVE_MAX),
     };
-    str::from_utf8(arg)
-        .ok()
-        .and_then(|s| s.parse::<u32>().ok())
-        .map(|secs| secs.clamp(KEEPALIVE_MIN, KEEPALIVE_MAX))
-        .ok_or(DispatchError::UnknownRequest)
+    let subnets = args.map(|s| s.parse().ok()).collect::<Option<_>>()?;
+    Some((interval, subnets))
 }
 
 /// What `route()` says for an unreachable owner.
@@ -118,9 +116,6 @@ fn unreachable(data: &[u8]) -> RouteResult<NodeId> {
 
 struct Sleeper {
     conn: ConnId,
-    /// Subnets our own `hosts/` file gives it. They stay when gossip
-    /// withdraws the sleeper's subnets, as a purge elsewhere does.
-    granted: Vec<Subnet>,
     /// First and latest `WAKE` since the sleeper last answered.
     rung: Option<(Instant, Instant)>,
 }
@@ -171,11 +166,7 @@ impl Doorbells {
     /// itself another cutoff by reconnecting.
     fn insert(&mut self, name: &str, conn: ConnId, now: Instant) -> Parked {
         let Some(s) = self.sleepers.get_mut(name) else {
-            let sleeper = Sleeper {
-                conn,
-                granted: Vec::new(),
-                rung: None,
-            };
+            let sleeper = Sleeper { conn, rung: None };
             self.sleepers.insert(name.to_owned(), sleeper);
             return Parked::New;
         };
@@ -252,11 +243,10 @@ impl Doorbells {
 }
 
 impl Daemon {
-    /// `DORMANT [INTERVAL]`: a peer asks us to hold this connection as
-    /// its doorbell. Every one is answered, whatever state the
-    /// connection is in, because the sleeper counts the answers.
+    /// `DORMANT [INTERVAL [SUBNET]...]`. Every one is answered, whatever
+    /// state the connection is in, because the sleeper counts the answers.
     pub(super) fn on_dormant(&mut self, id: ConnId, body: &[u8]) -> Result<bool, DispatchError> {
-        let interval = parse_interval(body)?;
+        let (interval, subnets) = parse_dormant(body).ok_or(DispatchError::UnknownRequest)?;
         let name = self.conn(id).name.clone();
         let why = if !self.myself_options.contains(ConnOptions::DOORBELL) {
             Some("this node holds no doorbells".to_owned())
@@ -271,7 +261,7 @@ impl Daemon {
             log::info!(target: LOG_TARGET, "Refusing to hold a doorbell for {name} ({why})");
             return Ok(self.doorbell_refuse(id, &name));
         }
-        Ok(self.doorbell_hold(id, &name, interval))
+        Ok(self.doorbell_hold(id, &name, interval, subnets))
     }
 
     fn doorbell_refuse(&mut self, id: ConnId, name: &str) -> bool {
@@ -289,7 +279,13 @@ impl Daemon {
         nw
     }
 
-    fn doorbell_hold(&mut self, id: ConnId, name: &str, interval: u32) -> bool {
+    fn doorbell_hold(
+        &mut self,
+        id: ConnId,
+        name: &str,
+        interval: u32,
+        subnets: HashSet<Subnet>,
+    ) -> bool {
         let now = self.timers.now();
         if self.conn(id).active {
             self.park(id);
@@ -304,56 +300,57 @@ impl Daemon {
             Request::Dormant
         ));
 
-        match self.doorbells.insert(name, id, now) {
-            Parked::New => {}
-            Parked::Same => return nw,
-            Parked::Moved { old, rung } => {
-                log::info!(target: LOG_TARGET, "{name} moved its doorbell to a newer connection");
-                // The entry already names `id`, so this does not release it.
-                self.terminate(old);
-                if rung {
-                    nw |= self.conn_mut(id).send(format_args!("{}", Request::Wake));
-                }
-                return nw;
+        let parked = self.doorbells.insert(name, id, now);
+        if let Parked::Moved { old, rung } = parked {
+            log::info!(target: LOG_TARGET, "{name} moved its doorbell to a newer connection");
+            // The entry already names `id`, so this does not release it.
+            self.terminate(old);
+            if rung {
+                nw |= self.conn_mut(id).send(format_args!("{}", Request::Wake));
             }
         }
-
-        // The graph's view of the sleeper plus what our own hosts/ file
-        // grants it: a sleeper that has not been active since we came up
-        // has gossiped nothing. Never what the sleeper claims.
-        let granted: Vec<Subnet> =
-            parse_subnets_from_config(&keys::read_host_config(&self.hosts, name), name)
-                .into_iter()
-                .collect();
-        let mut subnets = self.subnets.owned_by(name);
-        subnets.extend(&granted);
-        if let Some(s) = self.doorbells.sleepers.get_mut(name) {
-            s.granted = granted;
+        nw |= self.doorbell_stand_in(name, subnets);
+        if parked == Parked::New {
+            log::info!(target: LOG_TARGET,
+                       "Holding a doorbell for {name}, standing in for {} subnets, \
+                        keepalive {interval} s",
+                       self.subnets.held_for(name).len());
         }
-        for subnet in subnets {
-            nw |= self.doorbell_stand_in(name, subnet);
-        }
-        log::info!(target: LOG_TARGET,
-                   "Holding a doorbell for {name}, standing in for {} subnets, \
-                    keepalive {interval} s",
-                   self.subnets.held_for(name).len());
         nw
     }
 
-    /// Stand in for `subnet` of the held sleeper `name` and announce it
-    /// unless another sleeper's stand-in already is.
-    fn doorbell_stand_in(&mut self, name: &str, subnet: Subnet) -> bool {
-        let Some(wire) = stand_in(&subnet) else {
-            return false;
-        };
-        // What we own at that weight ourselves would be withdrawn from
-        // the mesh together with the stand-in.
-        if is_multicast_subnet(&subnet) || self.subnets.contains(&wire, &self.name) {
-            return false;
+    /// Stand in for exactly `subnets`, as far as we may, and announce
+    /// what changed.
+    fn doorbell_stand_in(&mut self, name: &str, mut subnets: HashSet<Subnet>) -> bool {
+        let strict = self.settings.strict_subnets();
+        subnets.retain(|subnet| {
+            // With `StrictSubnets` the tree has what our hosts/ file grants.
+            if strict && !self.subnets.contains(subnet, name) {
+                log::warn!(target: LOG_TARGET,
+                           "Ignoring unauthorized subnet {subnet} of {name} (strictsubnets)");
+                return false;
+            }
+            // What we own at that weight ourselves would be withdrawn from
+            // the mesh together with the stand-in.
+            !is_multicast_subnet(subnet)
+                && stand_in(subnet).is_some_and(|wire| !self.subnets.contains(&wire, &self.name))
+        });
+        let held: HashSet<Subnet> = self.subnets.held_for(name).into_iter().collect();
+        let diff = reload::diff_subnets(&held, &subnets);
+        let mut nw = false;
+        // Added first: a prefix whose weight changed keeps its route.
+        for subnet in diff.added {
+            if let Some(wire) = self.subnets.hold(subnet, name) {
+                nw |= self.doorbell_gossip(Request::AddSubnet, &wire);
+            }
         }
-        let announce = self.subnets.hold(subnet, name);
+        for subnet in diff.removed {
+            if let Some(wire) = self.subnets.release(&subnet, name) {
+                nw |= self.doorbell_gossip(Request::DelSubnet, &wire);
+            }
+        }
         self.tx_snap_refresh_subnets();
-        announce.is_some_and(|wire| self.doorbell_gossip(Request::AddSubnet, &wire))
+        nw
     }
 
     fn doorbell_gossip(&mut self, which: Request, wire: &Subnet) -> bool {
@@ -383,13 +380,7 @@ impl Daemon {
         }
         self.doorbells.sleepers.remove(name);
         log::info!(target: LOG_TARGET, "No longer holding a doorbell for {name}");
-        let mut nw = false;
-        for subnet in self.subnets.held_for(name) {
-            if let Some(wire) = self.subnets.release(&subnet, name) {
-                nw |= self.doorbell_gossip(Request::DelSubnet, &wire);
-            }
-        }
-        self.tx_snap_refresh_subnets();
+        let nw = self.doorbell_stand_in(name, HashSet::new());
         self.doorbell_rearm();
         if nw {
             self.maybe_set_write_any();
@@ -431,29 +422,6 @@ impl Daemon {
         }
         log::info!(target: LOG_TARGET, "{name} is awake");
         self.activate(id)
-    }
-
-    /// Gossip added `subnet` for `owner`: stand in for it too while we
-    /// hold `owner`'s doorbell. After a restart we learn a sleeper's
-    /// subnets only after it parked here.
-    pub(super) fn doorbell_subnet_added(&mut self, owner: &str, subnet: Subnet) -> bool {
-        self.doorbells.sleepers.contains_key(owner) && self.doorbell_stand_in(owner, subnet)
-    }
-
-    /// Gossip removed `subnet` from `owner`: so do we, unless our own
-    /// hosts/ file gives it to `owner`.
-    pub(super) fn doorbell_subnet_removed(&mut self, owner: &str, subnet: &Subnet) -> bool {
-        if self
-            .doorbells
-            .sleepers
-            .get(owner)
-            .is_none_or(|s| s.granted.contains(subnet))
-        {
-            return false;
-        }
-        let withdraw = self.subnets.release(subnet, owner);
-        self.tx_snap_refresh_subnets();
-        withdraw.is_some_and(|wire| self.doorbell_gossip(Request::DelSubnet, &wire))
     }
 
     /// A packet whose destination sleeps behind a doorbell we hold.

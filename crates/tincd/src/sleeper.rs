@@ -90,6 +90,7 @@ pub(crate) enum Event<C, P> {
     },
     /// [`Sleeper::deadline`] passed.
     Timer,
+    SubnetsChanged,
     /// `REQ_KEEPALIVE`, or the clock that counts suspend: check now.
     Check,
     NetworkChanged(Option<String>),
@@ -99,7 +100,7 @@ pub(crate) enum Event<C, P> {
 pub(crate) enum Action<C, P> {
     /// Dial this peer.
     Dial(P),
-    /// Send `DORMANT secs`, with our deferred `ACK` if `with_ack`.
+    /// Send `DORMANT secs` and our subnets, with our deferred `ACK` if `with_ack`.
     Ask {
         conn: C,
         secs: u32,
@@ -214,16 +215,17 @@ where
         }
     }
 
-    /// Whether this is the doorbell or the connection being asked.
-    pub(crate) fn names(&self, conn: C) -> bool {
-        let candidate = match &self.state {
+    /// The connection being asked and the doorbell.
+    fn asked_or_held(&self) -> impl Iterator<Item = C> {
+        let asked = match &self.state {
             State::Asking { bell, .. } => Some(bell),
             _ => None,
         };
-        candidate
-            .into_iter()
-            .chain(self.doorbell())
-            .any(|b| b.conn == conn)
+        asked.into_iter().chain(self.doorbell()).map(|b| b.conn)
+    }
+
+    pub(crate) fn names(&self, conn: C) -> bool {
+        self.asked_or_held().any(|c| c == conn)
     }
 
     pub(crate) fn is_candidate(&self, peer: &P) -> bool {
@@ -269,6 +271,11 @@ where
                 );
                 if due {
                     self.timer(ctx, &mut out);
+                }
+            }
+            Event::SubnetsChanged => {
+                for conn in self.asked_or_held().collect::<Vec<_>>() {
+                    self.ask(conn, false, &mut out);
                 }
             }
             Event::NetworkChanged(id) => {
@@ -437,7 +444,7 @@ where
         }
         let (bell, old) = match &self.state {
             State::Asking { bell, old, .. } if bell.conn == conn => (bell.clone(), old.clone()),
-            // The answer to a changed interval.
+            // The answer to a changed interval or subnet list.
             State::Parked { bell, .. } if bell.conn == conn => (bell.clone(), None),
             // Awake by now: our `AWAKE` settles it.
             _ => return,

@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 use std::collections::VecDeque;
+use std::fmt::Write as _;
 use std::mem;
 use std::str;
 use std::time::{Duration, Instant};
@@ -19,6 +20,9 @@ use crate::event::TimerHandle;
 use crate::keepalive::Keepalive;
 use crate::outgoing::{OutOrigin, OutState, Outgoing, OutgoingId};
 use crate::sleeper::{Action, Answer, Bell, Ctx, Event, Sleeper, State};
+
+/// Keeps `DORMANT` below `MAXBUFSIZE`, the longest request a peer takes.
+const MAX_SUBNETS: usize = 32;
 
 pub(crate) struct SleeperShell {
     pub(super) machine: Sleeper<ConnId, String>,
@@ -153,13 +157,23 @@ impl Daemon {
                 secs,
                 with_ack,
             } => {
+                let subnets = self.subnets.owned_by(&self.name);
                 let Some(c) = self.conns.get_mut(conn) else {
                     return;
                 };
                 log::info!(target: LOG_TARGET,
                     "Asking {} to hold our doorbell, keepalive {secs} s", c.name);
+                if subnets.len() > MAX_SUBNETS {
+                    log::error!(target: LOG_TARGET,
+                        "Only the first {MAX_SUBNETS} of our {} subnets are reachable while we sleep",
+                        subnets.len());
+                }
+                let mut dormant = format!("{} {secs}", Request::Dormant);
+                for subnet in subnets.iter().take(MAX_SUBNETS) {
+                    let _ = write!(dormant, " {subnet}");
+                }
                 // Flushed by the caller.
-                let _ = c.send(format_args!("{} {secs}", Request::Dormant));
+                let _ = c.send(format_args!("{dormant}"));
                 if with_ack {
                     let _ = send_deferred_ack(
                         c,
@@ -282,8 +296,12 @@ impl Daemon {
         self.sleeper_step(Event::Answer { conn: id, answer });
     }
 
-    /// A new `ConnectTo` may hold a doorbell where the old ones could not.
-    pub(super) fn sleeper_reloaded(&mut self) {
+    /// The relay has to know new subnets. A new `ConnectTo` may hold a
+    /// doorbell where the old ones could not.
+    pub(super) fn sleeper_reloaded(&mut self, subnets_changed: bool) {
+        if subnets_changed {
+            self.sleeper_step(Event::SubnetsChanged);
+        }
         let searching = self
             .ondemand
             .as_ref()

@@ -476,10 +476,15 @@ pub(crate) fn answer(
         // and the lowercased qname won't match `Alice` otherwise.
         let mut seen = false;
         let mut answers: Vec<Vec<u8>> = Vec::new();
-        for (subnet, owner) in subnets.iter() {
-            if owner.eq_ignore_ascii_case(node) {
+        for (subnet, owner) in subnets.entries() {
+            if owner.name().is_some_and(|o| o.eq_ignore_ascii_case(node)) {
                 seen = true;
-                answers.extend(host_rr(&q, subnet));
+                // A sleeper's own entry may stand next to our stand-in.
+                if let Some(rr) = host_rr(&q, subnet)
+                    && !answers.contains(&rr)
+                {
+                    answers.push(rr);
+                }
             }
         }
         if !seen && let Some(own) = cfg.hosts.get(&node.to_ascii_lowercase()) {
@@ -568,7 +573,7 @@ fn ptr_owner(qname: &str, cfg: &DnsConfig, subnets: &SubnetTree) -> Option<Strin
         // (matches the ARP handler's gate at `daemon/net.rs:2492`).
         subnets.lookup_ipv4(ip, |_| true).and_then(|(s, o)| {
             if let Subnet::V4 { prefix: 32, .. } = s {
-                o.node()
+                o.name()
             } else {
                 None
             }
@@ -576,7 +581,7 @@ fn ptr_owner(qname: &str, cfg: &DnsConfig, subnets: &SubnetTree) -> Option<Strin
     } else if let Some(ip) = parse_ptr_v6(qname) {
         subnets.lookup_ipv6(&ip, |_| true).and_then(|(s, o)| {
             if let Subnet::V6 { prefix: 128, .. } = s {
-                o.node()
+                o.name()
             } else {
                 None
             }
@@ -1156,6 +1161,22 @@ mod tests {
         let want = encode_name("bob.tinc.internal");
         assert_eq!(&resp[resp.len() - want.len()..], &want[..]);
         assert!(!owns(&mk_query("8.0.0.10.in-addr.arpa", TYPE_PTR), &c, &t));
+    }
+
+    /// A sleeper whose doorbell we hold keeps its name, once.
+    #[test]
+    fn answer_names_a_sleeper() {
+        let mut t = SubnetTree::new();
+        t.hold(sn("10.0.0.5"), "alice");
+        let a = mk_query("alice.tinc.internal", TYPE_A);
+        let ptr = mk_query("5.0.0.10.in-addr.arpa", TYPE_PTR);
+        let answers = |q: &[u8], t: &SubnetTree| {
+            let resp = answer(q, &cfg(), t, "myself").unwrap();
+            u16::from_be_bytes([resp[6], resp[7]])
+        };
+        assert_eq!((answers(&a, &t), answers(&ptr, &t)), (1, 1));
+        t.add(sn("10.0.0.5"), "alice".into());
+        assert_eq!(answers(&a, &t), 1);
     }
 
     #[test]
