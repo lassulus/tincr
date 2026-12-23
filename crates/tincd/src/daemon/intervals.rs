@@ -22,6 +22,11 @@ pub(crate) const PERIODIC_TICK: Duration = Duration::from_secs(5);
 /// Three independent caches; all cheap O(n) walks.
 pub(crate) const HOUSEKEEP_SWEEP: Duration = Duration::from_secs(10);
 
+/// Shortest time between two rounds of dials to a peer, less the jitter.
+pub(crate) const RETRY_SOON_SECS: u32 = 5;
+/// Peers dialled that soon. As many as `AutoConnect` wants connections.
+pub(crate) const RETRY_SOON_SLOTS: usize = 3;
+
 // edge-storm backoff (`sleeptime`).
 
 /// 100+ contradicting `ADD_EDGE` *and* 100+ `DEL_EDGE` in one periodic

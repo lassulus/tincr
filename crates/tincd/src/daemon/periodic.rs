@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use super::dns_forward;
 use super::intervals::{
     EDGE_STORM_THRESHOLD, HOUSEKEEP_SWEEP, PERIODIC_TICK, PING_SWEEP, SLEEPTIME_MAX, SLEEPTIME_MIN,
 };
@@ -619,10 +620,7 @@ impl Daemon {
 
         if let Some(dns) = &mut self.dns {
             (dns.aliases, dns.hosts) = setup::load_host_names(&self.hosts);
-            let forward: Vec<String> = config
-                .lookup("DNSForward")
-                .map(|e| e.get_str().to_owned())
-                .collect();
+            let forward = dns_forward::configured(&config);
             // A list set over the control socket outlives a reload
             // that leaves the file's list alone.
             if forward != self.dns_fwd.configured {

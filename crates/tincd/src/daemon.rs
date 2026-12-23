@@ -533,6 +533,9 @@ pub struct Daemon {
     /// daemon-start time; first SIGHUP compares against start.
     pub(crate) last_config_check: SystemTime,
 
+    /// The last local packet without a route since we had a connection.
+    last_unroutable: Option<Instant>,
+
     /// The loop condition. Handlers set `running = false`; the loop
     /// checks before each iteration.
     pub(crate) running: bool,

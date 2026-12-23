@@ -154,7 +154,13 @@ Send a meta-connection keep-alive after this much idle time.
 .It Va PingTimeout Li = Ar SECONDS Pq 5
 Close a meta-connection that does not answer a ping.
 .It Va MaxTimeout Li = Ar SECONDS Pq 900
-Cap on the exponential reconnect backoff.
+Longest wait between attempts to reach a peer.
+The wait grows by 5 seconds with each failure.
+In tincr, up to a quarter of it is cut at random.
+Without any meta connection it is at most
+.Va PingInterval
+times the number of peers to try, and new local traffic makes the daemon
+try up to three of them within 5 seconds of their last failure.
 .It Va MaxConnectionBurst Li = Ar N Pq 10
 Tarpit incoming connections beyond
 .Ar N

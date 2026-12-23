@@ -334,15 +334,20 @@ impl Daemon {
             RouteResult::Unreachable {
                 icmp_type,
                 icmp_code,
-            } => self.emit_icmp(
-                data,
-                IcmpKind::Unreach {
-                    t: icmp_type,
-                    c: icmp_code,
-                    discover_src: false,
-                },
-                from,
-            ),
+            } => {
+                if from.is_none() {
+                    self.unroutable(data);
+                }
+                self.emit_icmp(
+                    data,
+                    IcmpKind::Unreach {
+                        t: icmp_type,
+                        c: icmp_code,
+                        discover_src: false,
+                    },
+                    from,
+                )
+            }
             RouteResult::NeighborSolicit => {
                 self.handle_ndp(data, from);
                 false

@@ -123,6 +123,14 @@ pub fn refusing_port() -> (socket2::Socket, u16) {
     (sock, port)
 }
 
+/// The seconds of every "Trying to re-establish" line.
+pub fn backoffs(log: &str) -> Vec<f64> {
+    log.lines()
+        .filter_map(|line| line.split_once("re-establish outgoing connection in "))
+        .map(|(_, rest)| rest.split(' ').next().unwrap().parse().unwrap())
+        .collect()
+}
+
 /// Kill, reap, return stderr. Only for children spawned with
 /// `Stdio::piped()` and *without* a `ChildWithLog` around them.
 pub fn drain_stderr(mut child: Child) -> String {
