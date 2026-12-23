@@ -243,7 +243,7 @@ pub struct DaemonSettings {
     /// `idle_timeout`. Router mode only. Non-reloadable.
     pub on_demand: bool,
     /// `IdleTimeout` seconds without data traffic before an
-    /// `OnDemand` daemon goes back to sleep. Default 300.
+    /// `OnDemand` daemon goes back to sleep. Default 60.
     pub idle_timeout: u32,
     /// `DoorbellKeepalive`. `None`: learned per network.
     pub doorbell_keepalive: Option<u32>,
@@ -383,7 +383,7 @@ impl Default for DaemonSettings {
             global_weight: None,
             device_standby: false,
             on_demand: false,
-            idle_timeout: 300,
+            idle_timeout: 60,
             doorbell_keepalive: None,
             network_id: None,
             upnp: UpnpMode::No,
