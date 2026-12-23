@@ -75,7 +75,7 @@ pub(crate) struct DataPlane {
     /// allocs. Taken per batch in `recvmmsg_batch`.
     pub rx_fast_scratch: Vec<u8>,
 
-    /// recvmmsg batch state (~108KB). Heap-allocated once at setup.
+    /// UDP receive buffers (128KB). Heap-allocated once at setup.
     /// `Option` so `on_udp_recv` can `mem::take` it (the bufs borrow
     /// fights `&mut self` for `handle_incoming_vpn_packet`; same
     /// dance as `rx_scratch`).

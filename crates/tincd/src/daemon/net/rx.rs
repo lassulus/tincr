@@ -1,18 +1,23 @@
 use super::super::Daemon;
 use super::super::ondemand::{LOG_TARGET as ONDEMAND_LOG, OnDemand};
-use super::{PUNT_DRAIN_CAP, UDP_RX_BATCH, UDP_RX_BUFSZ, UdpRxBatch, ss_to_std};
+use super::{PUNT_DRAIN_CAP, UDP_RX_BATCH, UdpRxBatch};
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+use super::{UDP_RX_BUFSZ, ss_to_std};
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 use nix::sys::socket::{SockaddrStorage as NixSS, recvfrom};
 use std::io;
-#[cfg(any(target_os = "linux", target_os = "android"))]
-use std::io::IoSliceMut;
 use std::net::SocketAddr;
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 use std::os::fd::AsRawFd;
+use std::os::fd::{AsFd, BorrowedFd};
 use std::time::Duration;
 
 use crate::conn::Connection;
 use crate::listen::{configure_tcp, fmt_addr, is_local, unmap};
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use crate::mmsg;
 use crate::node_id::NodeId6;
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 use crate::packet::len_u16;
 use crate::tunnel::{MTU, Via};
 
@@ -24,12 +29,10 @@ use super::macos_rx;
 use crate::set_nosigpipe;
 use crate::shard;
 use crate::shard::RxDstMemo;
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 use nix::errno::Errno;
-#[cfg(any(target_os = "linux", target_os = "android"))]
-use nix::sys::socket::{MsgFlags, recvmmsg};
 use std::mem;
 use std::net::Ipv4Addr;
-use std::os::fd::RawFd;
 
 /// Cap on inbound pre-auth meta conns. `Tarpit` is per-IP; a
 /// many-source slowloris walks past it. 64 ≫ any legit cold-start
@@ -170,41 +173,16 @@ impl Daemon {
     /// messages the kernel gave us (0..=64). Separate fn so the
     /// `batch` borrow doesn't overlap `&mut self` at the call site.
     /// Phase 1 of UDP receive: syscall + extract (len, peer) per message.
-    /// Linux: one recvmmsg(64). macOS: recvfrom loop.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     fn udp_recv_phase1(
-        fd: RawFd,
+        fd: BorrowedFd<'_>,
         batch: &mut UdpRxBatch,
         meta: &mut [(u16, Option<SocketAddr>); UDP_RX_BATCH],
     ) -> usize {
-        let mut iovs: [[IoSliceMut<'_>; 1]; UDP_RX_BATCH] =
-            batch.bufs.each_mut().map(|b| [IoSliceMut::new(&mut b[..])]);
-
-        match recvmmsg(
-            fd,
-            &mut batch.headers,
-            iovs.iter_mut(),
-            MsgFlags::MSG_DONTWAIT,
-            None,
-        ) {
-            Ok(msgs) => {
-                let mut k = 0usize;
-                for (idx, msg) in msgs.enumerate() {
-                    k = idx + 1;
-                    let n = len_u16(msg.bytes.min(UDP_RX_BUFSZ));
-                    let peer = msg.address.as_ref().and_then(ss_to_std).map(unmap);
-                    if let Some(m) = meta.get_mut(idx) {
-                        *m = (n, peer);
-                    }
-                }
-                k
-            }
-            Err(Errno::EAGAIN) => 0,
-            Err(e) => {
-                log::error!(target: "tincd::net", "Receiving packet failed: {e}");
-                0
-            }
-        }
+        mmsg::recv(fd, &mut batch.bufs, meta).unwrap_or_else(|e| {
+            log::error!(target: "tincd::net", "Receiving packet failed: {e}");
+            0
+        })
     }
 
     /// Phase 1, non-Linux: `recvmsg_x` on macOS (one syscall for up
@@ -212,17 +190,17 @@ impl Daemon {
     /// and as the macOS `ENOSYS` fallback.
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
     fn udp_recv_phase1(
-        fd: RawFd,
+        fd: BorrowedFd<'_>,
         batch: &mut UdpRxBatch,
         meta: &mut [(u16, Option<SocketAddr>); UDP_RX_BATCH],
     ) -> usize {
         #[cfg(target_os = "macos")]
-        if let Some(n) = macos_rx::phase1(fd, batch, meta) {
+        if let Some(n) = macos_rx::phase1(fd.as_raw_fd(), batch, meta) {
             return n;
         }
         let mut count = 0;
         while let (Some(buf), Some(m)) = (batch.bufs.get_mut(count), meta.get_mut(count)) {
-            match recvfrom::<NixSS>(fd, buf) {
+            match recvfrom::<NixSS>(fd.as_raw_fd(), buf) {
                 Ok((n, addr)) => {
                     let n = len_u16(n.min(UDP_RX_BUFSZ));
                     let peer = addr.as_ref().and_then(ss_to_std).map(unmap);
@@ -243,7 +221,7 @@ impl Daemon {
         let Some(slot) = self.listeners.get(usize::from(i)) else {
             return 0;
         };
-        let fd = slot.listener.udp.as_raw_fd();
+        let fd = slot.listener.udp.as_fd();
 
         // Phase 1: syscall + extract (len, peer) per message.
         let mut meta: [(u16, Option<SocketAddr>); UDP_RX_BATCH] = [(0u16, None); UDP_RX_BATCH];

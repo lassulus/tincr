@@ -51,6 +51,7 @@ mod listen;
 mod local_addr;
 pub mod log_tap;
 mod mac_lease;
+mod mmsg;
 mod mss;
 mod neighbor;
 pub mod node_id;
