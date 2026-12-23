@@ -5,6 +5,8 @@ import io.github.tincr.VpnCore.Event
 import io.github.tincr.VpnCore.Network
 import io.github.tincr.VpnCore.Phase
 import io.github.tincr.WakeLocks.Purpose
+import io.github.tincr.ui.Link
+import io.github.tincr.ui.link
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -37,6 +39,13 @@ class VpnCoreTest {
         assertEquals(15_000L, pollDelayMillis(Phase.ON, connected = true))
         for (phase in Phase.entries - Phase.ON) {
             assertEquals(null, pollDelayMillis(phase, connected = true))
+        }
+    }
+
+    @Test
+    fun nothingIsConnectedWhileThePhoneIsOffline() {
+        for (phase in listOf(Phase.ON, Phase.ASLEEP)) {
+            assertEquals(Link.Connecting, link(phase, online = false, anyPeer = true))
         }
     }
 

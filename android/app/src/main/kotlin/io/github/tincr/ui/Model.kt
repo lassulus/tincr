@@ -1,9 +1,19 @@
 package io.github.tincr.ui
 
 import io.github.tincr.VpnCore
+import io.github.tincr.VpnCore.Phase
 
 // Sleeping: tincd is idle and wakes with the first packet for the network.
 enum class Link { Connected, Connecting, Sleeping, Off }
+
+// Connected once any peer is reachable, so the ring does not turn green on a
+// daemon that is up but alone. `online`: whether the phone is.
+fun link(phase: Phase, online: Boolean, anyPeer: Boolean) = when (phase) {
+    Phase.OFF, Phase.STOPPING -> Link.Off
+    Phase.STARTING -> Link.Connecting
+    Phase.ASLEEP -> if (online) Link.Sleeping else Link.Connecting
+    Phase.ON -> if (online && anyPeer) Link.Connected else Link.Connecting
+}
 
 // Degraded states are phrased as instructions, never diagnoses.
 // `vpnSettings`: only Android's VPN settings can fix it. `details` is for

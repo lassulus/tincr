@@ -38,6 +38,7 @@ import io.github.tincr.ui.SettingsScreen
 import io.github.tincr.ui.SettingsState
 import io.github.tincr.ui.Tab
 import io.github.tincr.ui.TincrTheme
+import io.github.tincr.ui.link
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -133,14 +134,8 @@ class MainActivity : ComponentActivity() {
         var nodes by remember(config) { mutableStateOf(emptyMap<String, Boolean>()) }
         var subnets by remember(config) { mutableStateOf(emptyMap<String, List<String>>()) }
         fun anyPeer() = nodes.any { (name, online) -> online && name != config.name }
-        // Connected once any peer is reachable, so the ring does not turn
-        // green on a daemon that is up but alone.
-        val link = when (status.phase) {
-            Phase.OFF, Phase.STOPPING -> Link.Off
-            Phase.STARTING -> Link.Connecting
-            Phase.ASLEEP -> Link.Sleeping
-            Phase.ON -> if (anyPeer()) Link.Connected else Link.Connecting
-        }
+        val online by remember { online(this) }.collectAsStateWithLifecycle(true)
+        val link = link(status.phase, online, anyPeer())
         var cameraDenied by rememberSaveable { mutableStateOf(false) }
         val camera = rememberLauncherForActivityResult(RequestPermission()) { granted ->
             if (granted) scanning = true else cameraDenied = true
@@ -156,9 +151,11 @@ class MainActivity : ComponentActivity() {
         }
         // Every request makes tincd run, so ask only while someone looks
         // and the answer can change.
-        LaunchedEffect(status.phase, shown, config) {
+        LaunchedEffect(status.phase, shown, config, online) {
             if (status.phase != Phase.ON) nodes = emptyMap()
-            while (shown) {
+            // tincd takes a while to notice.
+            else if (!online) nodes = (nodes.keys + config.hosts).associateWith { false }
+            while (shown && online) {
                 if (status.phase != Phase.ON) break
                 // Set out here: an answer that comes too late gets dropped.
                 val (known, up) = withContext(Dispatchers.IO) {
@@ -169,7 +166,6 @@ class MainActivity : ComponentActivity() {
                 delay(pollDelayMillis(status.phase, anyPeer()) ?: break)
             }
         }
-        val online by remember { online(this) }.collectAsStateWithLifecycle(true)
         var unreachable by remember(link, online) { mutableStateOf(false) }
         LaunchedEffect(link, online) {
             delay(UNREACHABLE_AFTER_MS)

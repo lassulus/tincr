@@ -91,8 +91,12 @@ class ScreenshotTest {
         main(family.copy(link = Link.Sleeping, devices = family.devices.map { it.copy(online = null) }), Tab.Home)
     }
     @Test fun devices() = shot("3_devices") { main(family, Tab.Devices) }
+    private val offline = family.copy(
+        link = Link.Connecting, devices = family.devices.map { it.copy(online = false) }, notice = Notice.NoInternet,
+    )
+    @Test fun homeNoInternet() = shot("2_home_no_internet") { main(offline, Tab.Home) }
     @Test fun devicesNoInternet() =
-        shot("3_devices_no_internet") { main(family.copy(notice = Notice.NoInternet), Tab.Devices) }
+        shot("3_devices_no_internet") { main(offline, Tab.Devices) }
     @Test fun homeUnreachable() =
         shot("2_home_unreachable") { main(family.copy(link = Link.Connecting, notice = Notice.Unreachable), Tab.Home) }
     @Test fun homeLockdown() = shot("2_home_lockdown") { main(family.copy(notice = Notice.Lockdown), Tab.Home) }
