@@ -686,6 +686,18 @@ impl ChildWithLog {
         String::from_utf8_lossy(&self.log.lock().unwrap()).into_owned()
     }
 
+    /// Wait for the control socket. False once the child has exited, as
+    /// it can no longer appear then.
+    pub fn wait_for_socket(&mut self, socket: &Path) -> bool {
+        try_poll(SETTLE, || {
+            if socket.exists() {
+                return Some(true);
+            }
+            self.child.try_wait().unwrap().map(|_| false)
+        })
+        .unwrap_or(false)
+    }
+
     /// Wait for the child to exit on its own (e.g. after SIGTERM).
     pub fn wait_exit(&mut self, timeout: Duration) -> Option<ExitStatus> {
         let deadline = Instant::now() + timeout;
