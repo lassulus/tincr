@@ -1,5 +1,6 @@
 package io.github.tincr
 
+import java.net.Inet6Address
 import java.net.InetAddress
 
 // The networks below the VPN and the one tincd's sockets use. The
@@ -20,14 +21,18 @@ class Underlay(ownDns: List<String>) {
 
     private val own = ownDns.mapNotNull { runCatching { InetAddress.getByName(it) }.getOrNull() }
     private val links = HashMap<Long, Link>()
-    private val resolvers = HashMap<Long, List<InetAddress>>()
+    private val resolvers = HashMap<Long, List<String>>()
 
     fun link(handle: Long, link: Link) {
         links[handle] = link
     }
 
-    fun resolvers(handle: Long, servers: List<InetAddress>) {
-        resolvers[handle] = servers
+    // As tincd takes them. A link-local one needs the interface.
+    fun resolvers(handle: Long, servers: List<InetAddress>, ifindex: Int) {
+        resolvers[handle] = servers.filterNot { it in own }.map {
+            val address = it.hostAddress!!
+            if (it is Inet6Address && it.isLinkLocalAddress) "[${address.substringBefore('%')}%$ifindex]:53" else address
+        }
     }
 
     fun lost(handle: Long) {
@@ -41,11 +46,7 @@ class Underlay(ownDns: List<String>) {
         val (handle, link) = links.filterKeys { it in resolvers }
             .maxByOrNull { (_, link) -> rank(link) } ?: return null
         val id = Doorbell.networkId(link.wifi, link.cellular, link.operator)
-        // tincd takes no scope id, so link-local servers are left out.
-        val dns = resolvers.getValue(handle)
-            .filterNot { it.isLinkLocalAddress || it in own }
-            .mapNotNull { it.hostAddress }
-        return Pick(VpnCore.Network(handle, id, link.validated), dns)
+        return Pick(VpnCore.Network(handle, id, link.validated), resolvers.getValue(handle))
     }
 
     private fun rank(link: Link): Int {

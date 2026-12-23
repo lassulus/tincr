@@ -163,7 +163,7 @@ class MeshTest {
                     it.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
             } == true
         }.map { n ->
-            cm.getLinkProperties(n)?.dnsServers.orEmpty().filterNot { it.isLinkLocalAddress }
+            cm.getLinkProperties(n)?.dnsServers.orEmpty()
                 .map { if (it is Inet6Address) "[${it.hostAddress}]:53" else "${it.hostAddress}:53" }
         }.filter { it.isNotEmpty() }
     }
@@ -174,9 +174,9 @@ class MeshTest {
         freshDirs(withPhone = true)
         editConf(gateDir) { it.replace("DeviceType = dummy", "DeviceType = fd\nDevice = @tincr-gate-tun") }
         // tincd answers *.mesh itself and forwards other names to the
-        // resolvers the app pushes.
-        editConf(phoneDir) { it + "OnDemand = yes\nIdleTimeout = 5\nDNSAddress = 10.243.0.53\nDNSSuffix = mesh\n" }
-        File(phoneDir, "vpn.conf").appendText("dns 10.243.0.53\ndomain mesh\n")
+        // resolvers the app pushes. No route covers the DNS address.
+        editConf(phoneDir) { it + "OnDemand = yes\nIdleTimeout = 5\n" }
+        File(phoneDir, "vpn.conf").appendText("dns 43::53\ndomain mesh\n")
         val responder = IcmpEcho("tincr-gate-tun").also { echo = it }
         val gate = Tincd(ctx, gateDir).also { gate = it }
         gate.start()
@@ -194,12 +194,16 @@ class MeshTest {
         // Netd applies the VPN's uid routing after establish(). Until
         // then the shell's packet leaves through wlan0.
         poll(20_000, "shell traffic routed into the VPN") {
-            shell("ip route get 10.243.1.1").contains(" dev tun")
+            shell("ip route get 42::1").contains(" dev tun")
         }
-        // gate.mesh resolves from hosts/gate while tincd sleeps, and the
-        // one packet has to wake it and survive until the tunnel is up.
-        val ping = shell("ping -c 1 -W 10 gate.mesh")
-        assertTrue(ping, "(10.243.1.1)" in ping && " 1 received" in ping)
+        // gate.mesh resolves from hosts/gate while tincd sleeps, also the way
+        // apps ask, who skip IPv6 addresses if there seems to be no IPv6.
+        val apks = "${ctx.packageCodePath}:${InstrumentationRegistry.getInstrumentation().context.packageCodePath}"
+        val lookup = shell("env CLASSPATH=$apks app_process / io.github.tincr.Lookup gate")
+        assertTrue(lookup, "42::1" in lookup)
+        // The one packet has to wake tincd and survive until the tunnel is up.
+        val ping = shell("ping6 -c 1 -W 10 gate")
+        assertTrue(ping, " 1 received" in ping)
         poll(30_000, "asleep again after the idle timeout") {
             status().phase == Phase.ASLEEP && File(phoneDir, "tincd.log").readText().contains("Waking up: ")
         }

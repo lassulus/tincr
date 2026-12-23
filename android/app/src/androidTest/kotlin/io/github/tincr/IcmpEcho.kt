@@ -39,29 +39,18 @@ class IcmpEcho(name: String) : Closeable {
         }
     }
 
-    // IPv4 echo request -> echo reply in place.
+    // ICMPv6 echo request -> echo reply in place.
     private fun reply(p: ByteArray, n: Int): Boolean {
-        if (n < 28 || p[0].toInt() shr 4 != 4 || p[9].toInt() != 1) return false
-        val ihl = (p[0].toInt() and 0xf) * 4
-        if (n < ihl + 8 || p[ihl].toInt() != 8) return false
-        for (i in 0 until 4) {
-            val t = p[12 + i]
-            p[12 + i] = p[16 + i]
-            p[16 + i] = t
-        }
-        p[ihl] = 0
-        p[ihl + 2] = 0
-        p[ihl + 3] = 0
-        var sum = 0
-        for (i in ihl until n step 2) {
-            val hi = p[i].toInt() and 0xff
-            val lo = if (i + 1 < n) p[i + 1].toInt() and 0xff else 0
-            sum += (hi shl 8) or lo
-        }
-        while (sum shr 16 != 0) sum = (sum and 0xffff) + (sum shr 16)
-        sum = sum.inv() and 0xffff
-        p[ihl + 2] = (sum shr 8).toByte()
-        p[ihl + 3] = sum.toByte()
+        if (n < 48 || p[0].toInt() shr 4 != 6 || p[6].toInt() != 58 || p[40] != 128.toByte()) return false
+        val src = p.copyOfRange(8, 24)
+        p.copyInto(p, 8, 24, 40)
+        src.copyInto(p, 24)
+        p[40] = 129.toByte()
+        // The type grew by 0x100, so the checksum shrinks by it (RFC 1624).
+        var sum = ((p[42].toInt() and 0xff) shl 8 or (p[43].toInt() and 0xff)) + 0xfeff
+        sum = (sum and 0xffff) + (sum shr 16)
+        p[42] = (sum shr 8).toByte()
+        p[43] = sum.toByte()
         return true
     }
 

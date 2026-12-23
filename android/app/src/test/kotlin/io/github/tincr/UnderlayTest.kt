@@ -14,7 +14,7 @@ class UnderlayTest {
 
     private fun Underlay.add(handle: Long, link: Link, vararg dns: String) {
         link(handle, link)
-        resolvers(handle, addrs(*dns))
+        resolvers(handle, addrs(*dns), 7)
     }
 
     @Test
@@ -48,9 +48,9 @@ class UnderlayTest {
     }
 
     @Test
-    fun resolversTincdCannotUseAreLeftOut() {
+    fun resolversAsTincdTakesThem() {
         val u = Underlay(listOf("10.243.0.53"))
         u.add(1, wifi, "fe80::1", "10.243.0.53", "2001:db8::53", "192.168.1.1")
-        assertEquals(listOf("2001:db8:0:0:0:0:0:53", "192.168.1.1"), u.pick()!!.dns)
+        assertEquals(listOf("[fe80:0:0:0:0:0:0:1%7]:53", "2001:db8:0:0:0:0:0:53", "192.168.1.1"), u.pick()!!.dns)
     }
 }

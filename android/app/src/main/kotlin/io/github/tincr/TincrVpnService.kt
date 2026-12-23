@@ -18,6 +18,8 @@ import android.os.HandlerThread
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import android.os.SystemClock
+import android.provider.Settings
+import android.system.Os
 import android.system.OsConstants
 import android.telephony.TelephonyManager
 import android.util.Log
@@ -251,7 +253,7 @@ class TincrVpnService : VpnService() {
         // A stop queued before this start removed the notification.
         foreground()?.let { return it }
         if (!File(dir, "tinc.conf").isFile) return "This phone has not joined a network yet."
-        val config = NetworkConfig.load(dir)
+        val config = NetworkConfig.load(dir).let { if (privateDns()) it.withoutDns() else it }
         // Null without consent, and while another app is the Always-on VPN.
         val tun = establish(config) ?: return "Android did not hand out the VPN."
         this.tun = tun
@@ -269,7 +271,7 @@ class TincrVpnService : VpnService() {
         val pick = underlay.pick()
         dispatch(Event.Underlay(pick?.network, pick?.dns.orEmpty()))
         dispatch(Event.Launched)
-        tincd.start(TincConf.options(dir) + listOfNotNull(pick?.let { "NetworkId=${it.network.id}" }))
+        tincd.start(TincConf.options(dir) + config.dnsOptions + listOfNotNull(pick?.let { "NetworkId=${it.network.id}" }))
         // tincd connects to @tincr-tun and receives the tun fd.
         thread(name = "tincr-tun") {
             if (!server.serveOnce(30_000) { tincd.alive }) {
@@ -279,6 +281,10 @@ class TincrVpnService : VpnService() {
         HostsJob.schedule(this)
         return null
     }
+
+    // Android then asks only this provider, but cannot reach it through a
+    // VPN that has a DNS server: no website would open.
+    private fun privateDns() = Settings.Global.getString(contentResolver, "private_dns_mode") == "hostname"
 
     private fun establish(config: NetworkConfig): ParcelFileDescriptor? =
         Builder()
@@ -296,7 +302,14 @@ class TincrVpnService : VpnService() {
             .apply {
                 config.addresses.forEach { addAddress(it.address, it.prefix) }
                 config.routes.forEach { addRoute(it.address, it.prefix) }
-                config.dnsServers.forEach { addDnsServer(it) }
+                config.dnsServers.forEach {
+                    addDnsServer(it)
+                    // Without a route Android asks it over the Wi-Fi.
+                    addRoute(it, if (':' in it) 128 else 32)
+                }
+                // Without a route to 2000:: Android gives apps no IPv6
+                // addresses. Nothing is sent there.
+                if (config.dnsServers.isNotEmpty() && config.addresses.any { ':' in it.address }) addRoute("2000::", 128)
                 config.searchDomains.forEach { addSearchDomain(it) }
             }
             .establish()
@@ -310,9 +323,12 @@ class TincrVpnService : VpnService() {
             val props = cm.getLinkProperties(network) ?: continue
             if (!BELOW.all(caps::hasCapability)) continue
             underlay.link(network.networkHandle, link(caps))
-            underlay.resolvers(network.networkHandle, props.dnsServers)
+            underlay.resolvers(network, props)
         }
     }
+
+    private fun Underlay.resolvers(network: Network, props: LinkProperties) =
+        resolvers(network.networkHandle, props.dnsServers, props.interfaceName?.let(Os::if_nametoindex) ?: 0)
 
     private fun link(caps: NetworkCapabilities) = Underlay.Link(
         wifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI),
@@ -332,7 +348,7 @@ class TincrVpnService : VpnService() {
             }
 
             override fun onLinkPropertiesChanged(network: Network, props: LinkProperties) {
-                underlay.resolvers(network.networkHandle, props.dnsServers)
+                underlay.resolvers(network, props)
                 picked()
             }
 

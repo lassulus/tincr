@@ -30,6 +30,11 @@ data class NetworkConfig(
     val bundleUrl: String? = null,
 ) {
     val name: String? by lazy { TincConf.name(dir) }
+    val dnsOptions: List<String>
+        get() = dnsServers.map { "DNSAddress=$it" } + searchDomains.map { "DNSSuffix=$it" }
+
+    fun withoutDns() = copy(dnsServers = emptyList(), searchDomains = emptyList())
+
     val hosts: List<String>
         get() = File(dir, "hosts").list()?.sorted().orEmpty()
 
@@ -63,7 +68,9 @@ data class NetworkConfig(
                     }
                 }
             }
-            return NetworkConfig(dir, network, inviter, addresses, routes, dns, domains, mtu, bundleUrl)
+            val config = NetworkConfig(dir, network, inviter, addresses, routes, dns, domains, mtu, bundleUrl)
+            // tincd does not start with only one of the two.
+            return if (dns.isEmpty() || domains.isEmpty()) config.withoutDns() else config
         }
 
         private fun cidr(s: String): CidrAddr? {

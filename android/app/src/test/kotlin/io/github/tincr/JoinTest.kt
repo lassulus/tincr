@@ -4,9 +4,15 @@ import io.github.tincr.ui.JoinError
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
 
 class JoinTest {
+    @get:Rule
+    val folder = TemporaryFolder()
+
     private val slug = "A".repeat(48)
 
     @Test
@@ -68,6 +74,37 @@ class JoinTest {
             Route = 10.8.0.999/24
         """.trimIndent().lines()
         assertEquals("address 10.5.0.2/24\nroute 10.6.0.0/16\n", Join.vpnConf(data))
+    }
+
+    // What tincd is told about DNS after joining with these lines.
+    private fun dns(vararg lines: String): List<String> {
+        val invitation = listOf("Name = phone", "Ifconfig = 42:0:da2d:ada4:c266:287:cba0:585c/16") + lines
+        File(folder.root, "vpn.conf").writeText(Join.vpnConf(invitation))
+        return NetworkConfig.load(folder.root).dnsOptions
+    }
+
+    @Test
+    fun dnsFromInvitation() {
+        assertEquals(
+            listOf("DNSAddress=42:0:0:0:0:0:0:53", "DNSAddress=10.243.0.53", "DNSSuffix=r"),
+            dns("Ifconfig = 10.243.42.42/16", "DNSAddress = 42::53", "DNSAddress = 10.243.0.53", "DNSSuffix = r."),
+        )
+    }
+
+    @Test
+    fun dnsThatCannotWorkStaysOff() {
+        val off = emptyList<String>()
+        assertEquals(off, dns("DNSAddress = 42::53"))
+        assertEquals(off, dns("DNSSuffix = r"))
+        // No IPv4 on this phone, not an address, its own, or refused by Android.
+        for (address in listOf("10.243.0.53", "gate", "42:0:da2d:ada4:c266:287:cba0:585c", "::1", "::", "fe80::53")) {
+            assertEquals(address, off, dns("DNSAddress = $address", "DNSSuffix = r"))
+        }
+        // Belongs to a peer.
+        assertEquals(off, dns("Name = gate", "DNSAddress = 42::53", "DNSSuffix = r"))
+        for (suffix in listOf("", ". .", "a..b", "a".repeat(64), "a\u0000b")) {
+            assertEquals(suffix, off, dns("DNSAddress = 42::53", "DNSSuffix = $suffix"))
+        }
     }
 
     @Test

@@ -57,6 +57,8 @@ systemd-resolved sends reverse lookups to tincd for addresses in the
 subnet of the tinc interface. For other mesh ranges add a domain such
 as `"~21.10.in-addr.arpa"` to the second line.
 
+**Android:** put both lines into the [invitation](ANDROID.md#use-hostnames).
+
 **NixOS:** the [NixOS module](NIXOS.md) sets this up for you.
 
 **dnsmasq**, with the second line for reverse lookups in
@@ -110,8 +112,7 @@ changed list.
 - **`OnDemand`:** a sleeping node answers lookups while it stays
   asleep. The connection that follows a lookup wakes it.
 - **Android Private DNS:** leave it on "Automatic" (the default) or
-  "Off". With a provider hostname set, Android bypasses the VPN's DNS
-  server and `mesh` names may stop resolving.
+  "Off". With a provider hostname set, `mesh` names do not resolve.
 
 ## Limits
 

@@ -36,6 +36,11 @@ runCommand "android-mesh-check"
     done
     [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]
 
+    # Nodes with only IPv6 must be found on a Wi-Fi without it.
+    adb root
+    adb wait-for-device
+    adb shell sysctl -w net.ipv6.conf.{wlan0,eth0}.disable_ipv6=1
+
     adb install ${app}/tincr.apk
     adb install ${app}/tincr-test.apk
     adb shell am instrument -w \

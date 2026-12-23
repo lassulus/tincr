@@ -54,6 +54,33 @@ there and [its port must be open](FIREWALL.md).
 An invitation works once and expires after a week. Keep it private: whoever
 uses it first joins your network.
 
+## Use hostnames
+
+To open `alice.mesh` on the phone, add two lines below `Subnet` in
+`invitation-created`:
+
+```
+DNSAddress = 10.20.0.53
+DNSSuffix = mesh
+```
+
+- `DNSAddress` is any free address in your network, IPv4 or IPv6. The phone
+  needs an address of the same kind.
+- `DNSSuffix` is the domain of the hostnames. Use a domain of your own, or one
+  that is unused on the internet. `com` would block all `.com` websites.
+
+The short form `alice` works too, see [which names resolve](DNS.md#which-names-resolve).
+All other lookups still go to the DNS server of the Wi-Fi or mobile network.
+
+For a phone that has already joined, [invite it again](#replace-a-phone).
+
+If `alice.mesh` does not open:
+
+- Set **Private DNS** in the Android settings to "Automatic" or "Off", then
+  turn the VPN off and on.
+- On a Wi-Fi without IPv6, Chrome does not find nodes that have only an
+  IPv6 address. Give them an IPv4 address too.
+
 ## Replace a phone
 
 A new phone can take over the name and address of the old one. Do the same

@@ -4,10 +4,11 @@ import io.github.tincr.ui.JoinError
 import java.io.File
 import java.net.InetAddress
 
-// Reads invitation links, and derives vpn.conf from the Ifconfig, Route and
-// BundleUrl lines the inviter put into the invitation.
+// Reads invitation links, and derives vpn.conf from the invitation.
 object Join {
     private val LINK = Regex("""(\[[^\s\]]+]|[^\s/:\[\]<>()"']+)(:\d+)?/[0-9A-Za-z_-]{48}(?![0-9A-Za-z_-])""")
+    private const val LABEL = "[0-9A-Za-z_-]{1,63}"
+    private val DOMAIN = Regex("""$LABEL(\.$LABEL)*""")
     private const val DEVICE = "DeviceType = fd\nDevice = @tincr-tun\n"
 
     // `HOST[:PORT]/SLUG` out of a link or a whole message.
@@ -33,6 +34,8 @@ object Join {
         var bundle: String? = null
         val addrs = mutableListOf<CidrAddr>()
         val routes = mutableListOf<CidrAddr>()
+        val dns = mutableListOf<InetAddress>()
+        var suffix = ""
         val peerAddrs = mutableListOf<String>()
         var chunk = 0
         for ((k, v) in entries) {
@@ -44,6 +47,8 @@ object Join {
                 chunk == 0 && k == "ifconfig" ->
                     cidr(v)?.takeUnless { ipLiteral(it.address)!!.isAnyLocalAddress }?.let(addrs::add)
                 chunk == 0 && k == "route" -> cidr(v.substringBefore(' '))?.let { routes.add(subnet(it)) }
+                chunk == 0 && k == "dnsaddress" -> ipLiteral(v)?.let(dns::add)
+                chunk == 0 && k == "dnssuffix" -> suffix = v.trim('.')
                 chunk > 0 && k == "address" -> peerAddrs.add(v.substringBefore(' '))
             }
         }
@@ -66,8 +71,17 @@ object Join {
             bundle?.let { append("bundle $it\n") }
             addrs.forEach { append("address ${it.address}/${it.prefix}\n") }
             routes.forEach { append("route ${it.address}/${it.prefix}\n") }
+            dnsServers(dns, addrs.map { ipLiteral(it.address)!! }).forEach { append("dns ${it.hostAddress}\n") }
+            if (DOMAIN.matches(suffix)) append("domain $suffix\n")
         }
     }
+
+    // Android sends every lookup there, so a bad one breaks websites too.
+    // tincd answers on one per family.
+    private fun dnsServers(dns: List<InetAddress>, own: List<InetAddress>) = dns
+        .filterNot { it.isAnyLocalAddress || it.isLoopbackAddress || it.isLinkLocalAddress || it.isMulticastAddress }
+        .filter { server -> server !in own && own.any { it.javaClass == server.javaClass } }
+        .distinctBy { it.javaClass }
 
     // Null for what VpnService.Builder would refuse at every start.
     private fun cidr(s: String): CidrAddr? {
