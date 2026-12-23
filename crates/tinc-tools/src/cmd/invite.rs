@@ -315,15 +315,19 @@ pub fn app_link(url: &str) -> String {
     format!("{LINK_PREFIX}{url}")
 }
 
-/// `data` as a QR code for terminals, `None` if it is too long. Black on
-/// white whatever the theme: many scanners cannot read inverted codes.
+// Many scanners cannot read inverted codes or low contrast. Themes can
+// change the palette (base16 makes 16 orange) but not RGB colors. Terminals
+// without RGB ignore the form with colons and keep the palette colors.
+const BLACK_ON_WHITE: &str = "\x1b[38;5;16;48;5;231m\x1b[38:2::0:0:0m\x1b[48:2::255:255:255m";
+
+/// `data` as a QR code for terminals, `None` if it is too long.
 #[must_use]
 pub fn qr_code(data: &str) -> Option<String> {
     let code = QrCode::with_error_correction_level(data, EcLevel::L).ok()?;
     let blocks = code.render::<Dense1x2>().build();
     let lines: Vec<_> = blocks
         .lines()
-        .map(|line| format!("\x1b[38;5;16;48;5;231m{line}\x1b[0m"))
+        .map(|line| format!("{BLACK_ON_WHITE}{line}\x1b[0m"))
         .collect();
     Some(lines.join("\n"))
 }
