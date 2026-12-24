@@ -265,7 +265,10 @@ class MainActivity : ComponentActivity() {
                 var stats by remember { mutableStateOf<StatsState?>(null) }
                 val on = status.phase != Phase.OFF
                 LaunchedEffect(shown, on) {
-                    if (shown) stats = withContext(Dispatchers.IO) { readStats(config, on, subnets) }
+                    while (shown) {
+                        stats = withContext(Dispatchers.IO) { readStats(config, on, subnets) }
+                        delay(10_000)
+                    }
                 }
                 BackHandler { page = Page.SETTINGS }
                 stats?.let { StatsScreen(it, onShare = ::shareStats, onBack = { page = Page.SETTINGS }) }
@@ -303,7 +306,7 @@ class MainActivity : ComponentActivity() {
         val zone = ZoneId.systemDefault()
         val today = LocalDate.now(zone)
         fun List<Record>.since(day: LocalDate) = day.atStartOfDay(zone).toEpochSecond().let { start -> filter { it.at >= start } }
-        val week = StatsFile(config.dir).read().since(today.minusDays(6))
+        val week = StatsFile(config.dir).read().splitAtMidnight(zone).since(today.minusDays(6))
         val owners = owners(config, known)
         val apps = week.map { it.app }.distinct().associateWith(::label)
         val causes = week.causes { apps[it.app] ?: owners[ipLiteral(it.cause)] ?: it.cause }

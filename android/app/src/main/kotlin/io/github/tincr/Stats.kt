@@ -97,7 +97,10 @@ class StatsRecorder(private val phone: Phone) {
     fun step(event: Event): Record? {
         when (event) {
             // Without the operator.
-            is Event.Underlay -> network = event.network?.id.orEmpty().substringBefore(':')
+            is Event.Underlay -> {
+                val id = event.network?.id.orEmpty().substringBefore(':')
+                return if (id == network) null else split(id)
+            }
             is Event.Line -> return line(event.text)
             Event.Alarm -> checking = open == null
             is Event.Answer -> return answer(event.seconds ?: 0)
@@ -116,10 +119,16 @@ class StatsRecorder(private val phone: Phone) {
         return when {
             now == null -> if (check && seconds > 0) record(Record.Kind.CHECK).copy(seconds = seconds.toLong()) else null
             phone.clock() - now.since < PART_MS -> null
-            else -> asleep().also {
-                open(record(Record.Kind.AWAKE).copy(incoming = now.record.incoming, app = now.record.app, peer = now.record.peer))
-            }
+            else -> split()
         }
+    }
+
+    // Records the time awake so far. The rest becomes a record of its own.
+    private fun split(nextNetwork: String = network): Record? {
+        val done = open?.let { asleep() }
+        network = nextNetwork
+        if (done != null) open(record(Record.Kind.AWAKE).copy(incoming = done.incoming, app = done.app, peer = done.peer))
+        return done
     }
 
     private fun line(text: String): Record? {
@@ -173,7 +182,12 @@ class StatsFile(dir: File, private val maxBytes: Int = 1024 * 1024) {
 
     fun append(record: Record) {
         try {
-            if (file.length() >= maxBytes) file.writeText(file.tail(maxBytes / 2) + "\n")
+            if (file.length() >= maxBytes) {
+                // Renamed, as the app may be reading the old one.
+                val shorter = File(file.path + ".tmp")
+                shorter.writeText(file.tail(maxBytes / 2) + "\n")
+                shorter.renameTo(file)
+            }
             file.appendText("$record\n")
         } catch (_: IOException) {
         }
@@ -189,6 +203,14 @@ class StatsFile(dir: File, private val maxBytes: Int = 1024 * 1024) {
     fun export(): String = Record.HEADER + "\n" + if (file.isFile) file.tail(200 * 1024) else ""
 }
 
+// An interval that spans midnight counts for both days.
+fun List<Record>.splitAtMidnight(zone: ZoneId): List<Record> = flatMap {
+    val midnight = Instant.ofEpochSecond(it.at).atZone(zone).toLocalDate().plusDays(1).atStartOfDay(zone).toEpochSecond()
+    val after = it.at + it.awake - midnight
+    if (after <= 0) listOf(it)
+    else listOf(it.copy(seconds = it.awake - after), it.copy(kind = Record.Kind.AWAKE, at = midnight, seconds = after))
+}
+
 // Seconds awake on `today` and up to 6 days before it, oldest first. None
 // before the first record.
 fun List<Record>.awakePerDay(today: LocalDate, zone: ZoneId): List<Pair<LocalDate, Long>> {
@@ -201,6 +223,8 @@ data class Cause(val name: String, val seconds: Long, val first: Record)
 
 // Who kept this device awake the longest.
 fun List<Record>.causes(name: (Record) -> String): List<Cause> =
-    filter { it.awake > 0 && it.cause.isNotEmpty() }.groupBy(name)
-        .map { (name, records) -> Cause(name, records.sumOf { it.awake }, records.first()) }
+    filter { it.awake > 0 && it.cause.isNotEmpty() }
+        // A device has several addresses, and two apps can share a label.
+        .groupBy { it.app to if (it.app.isEmpty()) name(it) else "" }
+        .map { (_, records) -> Cause(name(records.first()), records.sumOf { it.awake }, records.first()) }
         .sortedByDescending { it.seconds }.take(3)

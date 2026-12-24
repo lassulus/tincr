@@ -43,6 +43,6 @@ fun File.tail(maxBytes: Int): String = RandomAccessFile(this, "r").use { f ->
     val buf = ByteArray((f.length() - start).toInt())
     f.seek(start)
     f.readFully(buf)
-    val text = String(buf).trimEnd()
+    val text = String(buf).trimEnd('\n')
     if (start > 0) text.substringAfter('\n') else text
 }

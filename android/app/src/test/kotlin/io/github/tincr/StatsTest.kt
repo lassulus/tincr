@@ -54,8 +54,12 @@ class StatsTest {
         val records = (1..11).map {
             now += 60
             recorder.step(Event.Answer(0))
-        } + line("going to sleep")
-        assertEquals(listOf(Kind.WAKE to 300L, Kind.AWAKE to 300L, Kind.AWAKE to 60L), recorded(records))
+        } + recorder.step(Event.Underlay(VpnCore.Network(1, "wifi", true))) + run {
+            now += 30
+            line("going to sleep")
+        }
+        assertEquals(listOf(Kind.WAKE to 300L, Kind.AWAKE to 300L, Kind.AWAKE to 60L, Kind.AWAKE to 30L), recorded(records))
+        assertEquals(listOf("", "", "", "wifi"), records.filterNotNull().map { it.network })
         assertEquals(listOf("10.0.0.2 ICMP"), records.filterNotNull().map { it.peer }.distinct())
     }
 
@@ -93,7 +97,7 @@ class StatsTest {
     fun fileKeepsTheNewest() {
         val dir = Files.createTempDirectory("stats").toFile()
         val file = StatsFile(dir, maxBytes = 1000)
-        val record = Record(Kind.WAKE, 0, "wifi", true, 5, 6, null, true, "org.browser", "10.0.0.2 TCP 22")
+        val record = Record(Kind.CHECK, 0, "wifi", true, 540)
         repeat(100) { file.append(record.copy(at = it.toLong())) }
         val read = file.read()
         assertTrue(read.size in 10..50)
@@ -108,8 +112,12 @@ class StatsTest {
         val midnight = day.atStartOfDay(zone).toEpochSecond()
         val browser = Record(Kind.WAKE, midnight, "wifi", true, 5, app = "org.browser")
         val server = Record(Kind.WAKE, midnight - 1, "wifi", true, 60, incoming = true, peer = "10.0.0.2 TCP 22")
-        val records = listOf(server, browser, browser.copy(kind = Kind.AWAKE), browser.copy(kind = Kind.CHECK, seconds = 540))
-        assertEquals(listOf(day.minusDays(1) to 60L, day to 10L), records.awakePerDay(day, zone))
-        assertEquals(listOf("10.0.0.2" to 60L, "org.browser" to 10L), records.causes { it.cause }.map { it.name to it.seconds })
+        val fork = browser.copy(seconds = 7, app = "org.fork")
+        val records = listOf(server, browser, browser.copy(kind = Kind.AWAKE), browser.copy(kind = Kind.CHECK, seconds = 540), fork)
+            .splitAtMidnight(zone)
+        assertEquals(1, records.count { it.peer.isNotEmpty() && it.kind == Kind.WAKE })
+        assertEquals(listOf(day.minusDays(1) to 1L, day to 76L), records.awakePerDay(day, zone))
+        val causes = records.causes { if (it.app.isEmpty()) "server" else "Browser" }
+        assertEquals(listOf("server" to 60L, "Browser" to 10L, "Browser" to 7L), causes.map { it.name to it.seconds })
     }
 }
