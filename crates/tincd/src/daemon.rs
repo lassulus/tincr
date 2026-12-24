@@ -717,6 +717,9 @@ impl Bound {
         for o in d.outgoings.values_mut() {
             o.addr_cache.rebase(root);
         }
+        if let Some(od) = &mut d.ondemand {
+            od.sleeper.rebase(root);
+        }
     }
 
     /// Spawn the worker threads.

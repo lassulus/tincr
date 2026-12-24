@@ -133,7 +133,7 @@ fn run(rx: &Receiver<Job>) {
             Job::WriteFile { path, bytes } => {
                 if let Err(e) = addrcache::write_atomic(&path, &bytes) {
                     log::debug!(target: "tincd::conn",
-                        "address cache save failed: {e}");
+                        "saving {} failed: {e}", path.display());
                 }
             }
         }

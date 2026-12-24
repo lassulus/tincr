@@ -374,12 +374,14 @@ class TincrVpnService : VpnService() {
             val props = cm.getLinkProperties(network) ?: continue
             if (!BELOW.all(caps::hasCapability)) continue
             underlay.link(network.networkHandle, link(caps))
-            underlay.resolvers(network, props)
+            underlay.properties(network, props)
         }
     }
 
-    private fun Underlay.resolvers(network: Network, props: LinkProperties) =
+    private fun Underlay.properties(network: Network, props: LinkProperties) {
         resolvers(network.networkHandle, props.dnsServers, props.interfaceName?.let(Os::if_nametoindex) ?: 0)
+        routers(network.networkHandle, props.routes.filter { it.isDefaultRoute }.mapNotNull { it.gateway }.filterNot { it.isAnyLocalAddress })
+    }
 
     private fun link(caps: NetworkCapabilities) = Underlay.Link(
         wifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI),
@@ -399,7 +401,7 @@ class TincrVpnService : VpnService() {
             }
 
             override fun onLinkPropertiesChanged(network: Network, props: LinkProperties) {
-                underlay.resolvers(network, props)
+                underlay.properties(network, props)
                 picked()
             }
 

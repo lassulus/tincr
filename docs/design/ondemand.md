@@ -135,8 +135,10 @@ one answer.
 ![Keepalive](ondemand/5-keepalive.svg)
 
 - `DoorbellKeepalive` fixes the interval. Unset, the interval adapts
-  as shown, with one state per network id, kept in memory. A shrink
-  without a known good interval goes to 4 min at most.
+  as shown, with one state per network id, kept on disk.
+- The Android app checks at most every 9 min, as Doze allows 7 alarms
+  an hour. With a shorter or a fixed interval the relay probes first
+  and the sleeper checks after 1.5 intervals.
 - The `PONG` has to arrive within `PingTimeout`.
 - A check counts towards growing, and a loss towards shrinking, only
   if the doorbell was silent for a whole interval before it.

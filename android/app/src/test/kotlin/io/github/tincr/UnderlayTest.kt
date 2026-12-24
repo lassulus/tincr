@@ -24,9 +24,42 @@ class UnderlayTest {
         u.add(2, wifi.copy(validated = false), "192.168.1.1")
         assertEquals("cell:26201", u.pick()!!.network.id)
         u.link(2, wifi)
+        u.routers(2, addrs("192.168.1.1"))
         val pick = u.pick()!!
-        assertEquals(VpnCore.Network(2, "wifi", validated = true), pick.network)
+        assertEquals(VpnCore.Network(2, "wifi:192.168.1.1", validated = true), pick.network)
         assertEquals(listOf("192.168.1.1"), pick.dns)
+    }
+
+    // Many homes have a router at the same IPv4 address.
+    @Test
+    fun wifiIsKnownByBothAddressesOfItsRouter() {
+        val u = Underlay(emptyList())
+        u.add(1, wifi, "192.168.1.1")
+        u.routers(1, addrs("fe80::2", "192.168.1.1", "fe80::1"))
+        val id = "wifi:192.168.1.1+fe80:0:0:0:0:0:0:1"
+        assertEquals(id, u.pick()!!.network.id)
+        // Leaving a Wi-Fi, its IPv6 route goes first.
+        u.routers(1, addrs("192.168.1.1"))
+        assertEquals(id, u.pick()!!.network.id)
+    }
+
+    @Test
+    fun wifiIdDoesNotDependOnWhichRouterAnswersFirst() {
+        val u = Underlay(emptyList())
+        u.add(1, wifi, "192.168.1.1")
+        u.routers(1, addrs("192.168.1.1", "fe80::2"))
+        u.routers(1, addrs("192.168.1.1", "fe80::2", "fe80::1"))
+        assertEquals("wifi:192.168.1.1+fe80:0:0:0:0:0:0:1", u.pick()!!.network.id)
+    }
+
+    // Access points of one Wi-Fi may be on different networks.
+    @Test
+    fun roamingToAnotherIpv4RouterChangesTheId() {
+        val u = Underlay(emptyList())
+        u.add(1, wifi, "192.168.1.1")
+        u.routers(1, addrs("192.168.1.1", "fe80::1"))
+        u.routers(1, addrs("192.168.2.1", "fe80::2"))
+        assertEquals("wifi:192.168.2.1+fe80:0:0:0:0:0:0:2", u.pick()!!.network.id)
     }
 
     @Test

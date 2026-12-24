@@ -111,13 +111,13 @@ fn starts_asleep_and_parks_at_the_first_capable_ack() {
     // Our ACK goes out with the DORMANT, and the other dial is closed.
     assert_eq!(
         r.step(Event::Ack(bell(1, "r1"))),
-        [ask(1, 540, true), Action::CloseAllBut(vec![1])]
+        [ask(1, 810, true), Action::CloseAllBut(vec![1])]
     );
     assert_eq!(r.s.deadline(), Some(r.now + DEADLINE));
     assert_eq!(r.step(held(1)), []);
     assert!(r.parked_at(1));
-    // The check comes at 1.5 times the interval.
-    assert_eq!(r.s.deadline(), Some(r.now + Duration::from_secs(810)));
+    // We check first, the relay at 1.5 times the interval.
+    assert_eq!(r.s.deadline(), Some(r.now + Duration::from_secs(540)));
 }
 
 #[test]
@@ -153,7 +153,7 @@ fn going_idle_asks_an_active_capable_peer() {
     let active = vec![bell(1, "r1"), bell(2, "r2"), bell(3, "unknown")];
     assert_eq!(
         r.step(Event::Idle { active }),
-        [ask(2, 540, false), Action::CloseAllBut(vec![2])]
+        [ask(2, 810, false), Action::CloseAllBut(vec![2])]
     );
 
     // Without one everything is closed and the capable peers race.
@@ -235,16 +235,16 @@ fn stalled_race_and_unanswered_ask_end_at_the_deadline() {
 fn check_pings_and_a_missing_pong_loses_the_doorbell() {
     let mut r = Rig::new();
     r.park(1, "r1");
-    assert_eq!(r.s.next_check(r.now), Some(Duration::from_secs(810)));
-    assert_eq!(r.after(810, Event::Timer), [Action::Ping(1)]);
+    assert_eq!(r.s.next_check(r.now), Some(Duration::from_secs(540)));
+    assert_eq!(r.after(540, Event::Timer), [Action::Ping(1)]);
     assert_eq!(r.s.deadline(), Some(r.now + PONG));
     assert_eq!(r.after(1, Event::Pong(1)), []);
-    assert_eq!(r.s.deadline(), Some(r.now + Duration::from_secs(810)));
+    assert_eq!(r.s.deadline(), Some(r.now + Duration::from_secs(540)));
 
     // `REQ_KEEPALIVE` runs the check now, once.
     assert_eq!(r.after(60, Event::Check), [Action::Ping(1)]);
     assert_eq!(r.step(Event::Check), []);
-    assert_eq!(r.s.next_check(r.now), Some(Duration::from_secs(810)));
+    assert_eq!(r.s.next_check(r.now), Some(Duration::from_secs(540)));
 
     // No PONG: raced for at once, also at the relay that held it.
     let mut want = vec![Action::CloseAllBut(vec![])];
@@ -262,10 +262,10 @@ fn loss_at_the_first_check_shrinks_the_interval() {
         conn: 1,
         dead: false,
     });
-    assert_eq!(r.step(Event::Ack(bell(2, "r1")))[0], ask(2, 540, true));
+    assert_eq!(r.step(Event::Ack(bell(2, "r1")))[0], ask(2, 810, true));
     r.step(held(2));
 
-    r.after(810, Event::Timer);
+    r.after(540, Event::Timer);
     r.after(5, Event::Timer);
     assert_eq!(r.step(Event::Ack(bell(3, "r1")))[0], ask(3, 240, true));
     r.step(held(3));
@@ -285,19 +285,19 @@ fn grown_interval_is_asked_again_on_the_doorbell() {
     let mut r = Rig::new();
     r.park(1, "r1");
     for _ in 0..2 {
-        r.after(810, Event::Timer);
+        r.after(540, Event::Timer);
         assert_eq!(r.after(1, Event::Pong(1)), []);
     }
-    r.after(810, Event::Timer);
-    assert_eq!(r.after(1, Event::Pong(1)), [ask(1, 810, false)]);
+    r.after(540, Event::Timer);
+    assert_eq!(r.after(1, Event::Pong(1)), [ask(1, 1215, false)]);
     // Until the relay confirms, it probes at the old interval.
-    assert_eq!(r.s.deadline(), Some(r.now + Duration::from_secs(810)));
+    assert_eq!(r.s.deadline(), Some(r.now + Duration::from_secs(540)));
     assert_eq!(r.step(held(1)), []);
     assert!(r.parked_at(1));
-    assert_eq!(r.s.deadline(), Some(r.now + Duration::from_secs(1215)));
+    assert_eq!(r.s.deadline(), Some(r.now + Duration::from_secs(810)));
 
     for _ in 0..3 {
-        r.after(1215, Event::Timer);
+        r.after(810, Event::Timer);
         r.after(1, Event::Pong(1));
     }
     assert_eq!(r.step(refused(1))[1..], dials(&["r2"]));
@@ -313,7 +313,7 @@ fn network_change_keeps_the_old_doorbell_until_the_new_is_held() {
     // Also when the new one is at the relay that holds the old one.
     assert_eq!(
         r.step(Event::Ack(bell(2, "r1"))),
-        [ask(2, 540, true), Action::CloseAllBut(vec![1, 2])]
+        [ask(2, 810, true), Action::CloseAllBut(vec![1, 2])]
     );
     assert_eq!(r.step(held(2)), [Action::Close(1)]);
     assert!(r.parked_at(2));
@@ -358,7 +358,7 @@ fn failed_move_returns_to_the_old_doorbell_and_checks_it() {
     assert_eq!(r.step(Event::Timer), [Action::Ping(1)]);
     // Dead on a network that changed: the interval is not blamed.
     r.after(5, Event::Timer);
-    assert_eq!(r.step(Event::Ack(bell(2, "r1")))[0], ask(2, 540, true));
+    assert_eq!(r.step(Event::Ack(bell(2, "r1")))[0], ask(2, 810, true));
 }
 
 /// A `DORMANT` reply from the old network does not move the check.
@@ -367,18 +367,18 @@ fn late_dormant_reply_keeps_the_check() {
     let mut r = Rig::new();
     r.park(1, "r1");
     for _ in 0..2 {
-        r.after(810, Event::Timer);
+        r.after(540, Event::Timer);
         r.after(1, Event::Pong(1));
     }
-    r.after(810, Event::Timer);
-    assert_eq!(r.after(1, Event::Pong(1)), [ask(1, 810, false)]);
+    r.after(540, Event::Timer);
+    assert_eq!(r.after(1, Event::Pong(1)), [ask(1, 1215, false)]);
     r.step(Event::NetworkChanged(Some("home".into())));
     r.step(Event::DialFailed("r1"));
     r.step(Event::DialFailed("r2"));
     assert_eq!(r.step(held(1)), []);
     assert_eq!(r.s.deadline(), Some(r.now));
     assert_eq!(r.step(Event::Timer), [Action::Ping(1)]);
-    assert_eq!(r.after(1, Event::Pong(1)), [ask(1, 540, false)]);
+    assert_eq!(r.after(1, Event::Pong(1)), [ask(1, 810, false)]);
 }
 
 /// The old doorbell is still probed at the interval of the network it
@@ -388,7 +388,7 @@ fn old_doorbell_kept_on_a_new_network_is_asked_again() {
     let mut r = Rig::new();
     r.park(1, "r1");
     // Lost at the first check: 240 s from now on.
-    r.after(810, Event::Timer);
+    r.after(540, Event::Timer);
     r.after(5, Event::Timer);
     r.step(Event::Ack(bell(2, "r1")));
     r.step(held(2));
@@ -398,9 +398,9 @@ fn old_doorbell_kept_on_a_new_network_is_asked_again() {
     r.step(Event::DialFailed("r1"));
     r.step(Event::DialFailed("r2"));
     assert_eq!(r.step(Event::Timer), [Action::Ping(2)]);
-    assert_eq!(r.after(1, Event::Pong(2)), [ask(2, 540, false)]);
+    assert_eq!(r.after(1, Event::Pong(2)), [ask(2, 810, false)]);
     assert_eq!(r.step(held(2)), []);
-    assert_eq!(r.s.deadline(), Some(r.now + Duration::from_secs(810)));
+    assert_eq!(r.s.deadline(), Some(r.now + Duration::from_secs(540)));
 }
 
 /// Two network changes, the second while asking on a redial of the
@@ -460,7 +460,7 @@ fn doorbell_lost_to_a_network_change_while_awake_blames_nothing() {
         dead: true,
     });
     let active = vec![bell(2, "r1")];
-    assert_eq!(r.step(Event::Idle { active })[0], ask(2, 540, false));
+    assert_eq!(r.step(Event::Idle { active })[0], ask(2, 810, false));
 }
 
 /// A packet from the device wakes onto the doorbell unchecked. If it
@@ -477,7 +477,7 @@ fn doorbell_found_dead_on_waking_shrinks_the_interval() {
         r.step(Event::Idle {
             active: vec![bell(2, "r1")]
         })[0],
-        ask(2, 540, false)
+        ask(2, 810, false)
     );
     r.step(held(2));
 

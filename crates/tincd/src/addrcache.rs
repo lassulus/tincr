@@ -85,6 +85,11 @@ pub(crate) struct AddressCache {
 /// probe — the env var being set *is* the operator's signal that
 /// confbase is managed; bare `tincd -n foo` / chroot / BSD have no
 /// `$STATE_DIRECTORY` and stay under confbase.
+pub(crate) fn cache_dir(confbase: &Path) -> PathBuf {
+    let state_dir = env::var_os("STATE_DIRECTORY").map(PathBuf::from);
+    resolve_cache_dir(confbase, state_dir.as_deref())
+}
+
 fn resolve_cache_dir(confbase: &Path, state_dir: Option<&Path>) -> PathBuf {
     state_dir.unwrap_or(confbase).join("addrcache")
 }
@@ -122,8 +127,7 @@ impl AddressCache {
     /// or malformed cache files degrade to empty.
     #[must_use]
     pub(crate) fn open(confbase: &Path, peer: &str) -> Self {
-        let state_dir = env::var_os("STATE_DIRECTORY").map(PathBuf::from);
-        let path = resolve_cache_dir(confbase, state_dir.as_deref()).join(peer);
+        let path = cache_dir(confbase).join(peer);
         Self {
             recent: load(&path),
             known: Vec::new(),

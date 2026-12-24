@@ -283,10 +283,10 @@ ends set it, because C tinc copies a peer's options into its own edge.
 While it holds a doorbell, the relay announces the listed subnets as
 its own at weight + 1000.
 
-A sleeper checks its doorbell with an ordinary `PING` at 1.5 times the
-interval it asked for and expects the `PONG` within `PingTimeout`. It
-sends another right after `AWAKE`. To change the interval or the
-subnets it sends `DORMANT` again on the held connection, with both.
+A sleeper checks its doorbell with an ordinary `PING` and expects the
+`PONG` within `PingTimeout`. It sends another right after `AWAKE`. To
+change the interval or the subnets it sends `DORMANT` again on the held
+connection, with both.
 See [`design/ondemand.md`](design/ondemand.md).
 
 ## Data framing

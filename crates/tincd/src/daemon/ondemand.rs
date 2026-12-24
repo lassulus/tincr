@@ -27,6 +27,7 @@ use crate::tunnel::TunnelState;
 use slotmap::SlotMap;
 use std::net::{IpAddr, SocketAddr};
 use std::ops::Range;
+use std::path::Path;
 
 /// Log target of the sleep/wake lines.
 pub(crate) const LOG_TARGET: &str = "tincd::ondemand";
@@ -60,10 +61,14 @@ pub(crate) struct OnDemand {
 }
 
 impl OnDemand {
-    pub(crate) fn new(timers: &mut Timers<TimerWhat>, settings: &DaemonSettings) -> Self {
+    pub(crate) fn new(
+        timers: &mut Timers<TimerWhat>,
+        settings: &DaemonSettings,
+        confbase: &Path,
+    ) -> Self {
         let now = timers.now();
         Self {
-            sleeper: SleeperShell::new(settings, now),
+            sleeper: SleeperShell::new(settings, confbase, now),
             idle_timer: timers.add(TimerWhat::OnDemandIdle),
             hold_timer: None,
             last_active: now,

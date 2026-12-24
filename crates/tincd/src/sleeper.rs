@@ -206,6 +206,11 @@ where
         }
     }
 
+    /// See [`Keepalive::take_unsaved`].
+    pub(crate) fn take_unsaved(&mut self) -> Option<String> {
+        self.keepalive.take_unsaved()
+    }
+
     /// The doorbell that rings. Not the connection still being asked.
     pub(crate) const fn doorbell(&self) -> Option<&Bell<C, P>> {
         match &self.state {
@@ -313,7 +318,7 @@ where
         link.interval = interval;
         out.push(Action::Ask {
             conn,
-            secs: interval.secs,
+            secs: interval.relay_secs(),
             with_ack,
         });
     }

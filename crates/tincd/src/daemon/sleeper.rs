@@ -5,43 +5,62 @@
 
 use std::collections::VecDeque;
 use std::fmt::Write as _;
+use std::fs;
 use std::mem;
+use std::path::{Path, PathBuf};
 use std::str;
 use std::time::{Duration, Instant};
 
 use rand_core::Rng;
+use tinc_conf::hostdirs::rebase_path;
 use tinc_crypto::os_rng;
 use tinc_proto::Request;
 
 use super::ondemand::LOG_TARGET;
 use super::{ConnId, Daemon, DaemonSettings, TimerWhat};
+use crate::addrcache::cache_dir;
 use crate::dispatch::send_deferred_ack;
 use crate::event::TimerHandle;
 use crate::keepalive::Keepalive;
 use crate::outgoing::{OutOrigin, OutState, Outgoing, OutgoingId};
+use crate::scriptworker::Job;
 use crate::sleeper::{Action, Answer, Bell, Ctx, Event, Sleeper, State};
 
 /// Keeps `DORMANT` below `MAXBUFSIZE`, the longest request a peer takes.
 const MAX_SUBNETS: usize = 32;
 
+/// In the address cache, the one directory a sandboxed daemon may write.
+/// No node can have this name.
+const LEARNED_FILE: &str = "doorbell-intervals";
+
 pub(crate) struct SleeperShell {
     pub(super) machine: Sleeper<ConnId, String>,
     timer: Option<TimerHandle>,
+    learned_file: PathBuf,
     /// Events raised while the actions of an earlier one run.
     inbox: VecDeque<Event<ConnId, String>>,
     stepping: bool,
 }
 
 impl SleeperShell {
-    pub(super) fn new(settings: &DaemonSettings, now: Instant) -> Self {
+    pub(super) fn new(settings: &DaemonSettings, confbase: &Path, now: Instant) -> Self {
         let mut keepalive = Keepalive::new(settings.doorbell_keepalive);
+        let learned_file = cache_dir(confbase).join(LEARNED_FILE);
+        if let Ok(text) = fs::read_to_string(&learned_file) {
+            keepalive.restore(&text);
+        }
         keepalive.network_changed(settings.network_id.as_deref());
         Self {
             machine: Sleeper::new(keepalive, now),
             timer: None,
+            learned_file,
             inbox: VecDeque::new(),
             stepping: false,
         }
+    }
+
+    pub(super) fn rebase(&mut self, root: &Path) {
+        self.learned_file = rebase_path(&self.learned_file, root);
     }
 }
 
@@ -115,6 +134,14 @@ impl Daemon {
             for action in actions {
                 self.sleeper_act(action);
             }
+        }
+        if let Some(od) = self.ondemand.as_mut()
+            && let Some(text) = od.sleeper.machine.take_unsaved()
+        {
+            self.script_worker.submit(Job::WriteFile {
+                path: od.sleeper.learned_file.clone(),
+                bytes: text.into_bytes(),
+            });
         }
         self.sleeper_rearm();
         self.maybe_set_write_any();

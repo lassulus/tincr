@@ -35,9 +35,9 @@ class DoorbellTest {
 
     @Test
     fun networkIdHasNoSpaces() {
-        assertEquals("wifi", Doorbell.networkId(wifi = true, cellular = false, operator = null))
-        assertEquals("cell:26201", Doorbell.networkId(wifi = false, cellular = true, operator = "262 01"))
-        assertEquals("cell:", Doorbell.networkId(wifi = false, cellular = true, operator = null))
-        assertEquals("other", Doorbell.networkId(wifi = false, cellular = false, operator = "x"))
+        assertEquals("wifi:", Doorbell.networkId(wifi = true, cellular = false, operator = null, routers = emptyList()))
+        assertEquals("cell:26201", Doorbell.networkId(wifi = false, cellular = true, operator = "262 01", routers = listOf("10.0.0.1")))
+        assertEquals("cell:", Doorbell.networkId(wifi = false, cellular = true, operator = null, routers = emptyList()))
+        assertEquals("other", Doorbell.networkId(wifi = false, cellular = false, operator = "x", routers = emptyList()))
     }
 }

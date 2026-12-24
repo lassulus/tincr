@@ -38,10 +38,10 @@ object Doorbell {
     fun alarmDelayMillis(answer: Int): Long? =
         if (answer < 0) null else maxOf(answer, ALARM_FLOOR_SECS) * 1000L
 
-    // What tincd keys its keepalive interval on. Wi-Fi networks are not
-    // told apart: their SSID needs the location permission.
-    fun networkId(wifi: Boolean, cellular: Boolean, operator: String?): String = when {
-        wifi -> "wifi"
+    // What tincd keys its keepalive interval on. The SSID of a Wi-Fi needs
+    // the location permission, its router's addresses do not.
+    fun networkId(wifi: Boolean, cellular: Boolean, operator: String?, routers: List<String>): String = when {
+        wifi -> "wifi:" + routers.joinToString("+")
         cellular -> "cell:" + operator.orEmpty().filter { it.isLetterOrDigit() }
         else -> "other"
     }

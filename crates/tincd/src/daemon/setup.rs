@@ -948,7 +948,7 @@ impl Daemon {
 
         let ondemand = settings
             .on_demand
-            .then(|| OnDemand::new(&mut timers, &settings));
+            .then(|| OnDemand::new(&mut timers, &settings, confbase));
 
         log::info!(target: "tincd", "Ready");
 
