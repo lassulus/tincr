@@ -145,6 +145,8 @@ domain mesh
 - `address` is the phone's own, and is required. IPv4 and IPv6 can both be set.
 - `route`, `dns` and `domain` are optional and work like `Route`, `DNSAddress`
   and `DNSSuffix` in an invitation. Hostnames need both `dns` and `domain`.
+- `suffix mesh` instead of `domain mesh` resolves `alice.mesh`, but not the
+  short form `alice`.
 - `bundle https://...` is a gzipped tar of all host files. The app keeps
   `hosts/` equal to it, except for the phone's own file.
 

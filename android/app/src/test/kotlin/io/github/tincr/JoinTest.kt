@@ -92,6 +92,18 @@ class JoinTest {
     }
 
     @Test
+    fun suffixIsNoSearchDomain() {
+        fun load(line: String): NetworkConfig {
+            File(folder.root, "vpn.conf").writeText("address 10.5.0.2/24\ndns 10.5.0.53\n$line\n")
+            return NetworkConfig.load(folder.root)
+        }
+        val tincd = listOf("DNSAddress=10.5.0.53", "DNSSuffix=mesh")
+        assertEquals(tincd to listOf("mesh"), load("domain mesh").run { dnsOptions to searchDomains })
+        assertEquals(tincd to emptyList<String>(), load("suffix mesh").run { dnsOptions to searchDomains })
+        assertEquals(emptyList<String>(), load("suffix mesh").withoutDns().dnsOptions)
+    }
+
+    @Test
     fun dnsThatCannotWorkStaysOff() {
         val off = emptyList<String>()
         assertEquals(off, dns("DNSAddress = 42::53"))

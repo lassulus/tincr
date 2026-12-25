@@ -24,6 +24,9 @@ data class NetworkConfig(
     val addresses: List<CidrAddr>,
     val routes: List<CidrAddr>,
     val dnsServers: List<String>,
+    // Domain of the hostnames. Those in `searchDomains` also resolve
+    // without the domain.
+    val dnsSuffix: String?,
     val searchDomains: List<String>,
     val mtu: Int,
     // See HostsBundle.
@@ -31,9 +34,9 @@ data class NetworkConfig(
 ) {
     val name: String? by lazy { TincConf.name(dir) }
     val dnsOptions: List<String>
-        get() = dnsServers.map { "DNSAddress=$it" } + searchDomains.map { "DNSSuffix=$it" }
+        get() = dnsServers.map { "DNSAddress=$it" } + listOfNotNull(dnsSuffix?.let { "DNSSuffix=$it" })
 
-    fun withoutDns() = copy(dnsServers = emptyList(), searchDomains = emptyList())
+    fun withoutDns() = copy(dnsServers = emptyList(), dnsSuffix = null, searchDomains = emptyList())
 
     val hosts: List<String>
         get() = File(dir, "hosts").list()?.sorted().orEmpty()
@@ -44,6 +47,7 @@ data class NetworkConfig(
             val routes = mutableListOf<CidrAddr>()
             val dns = mutableListOf<String>()
             val domains = mutableListOf<String>()
+            var suffix: String? = null
             var mtu = 1400
             var network: String? = null
             var inviter: String? = null
@@ -63,14 +67,15 @@ data class NetworkConfig(
                         "address" -> cidr(value)?.let { addresses.add(it) }
                         "route" -> cidr(value)?.let { routes.add(it) }
                         "dns" -> dns.add(value)
+                        "suffix" -> suffix = value
                         "domain" -> domains.add(value)
                         "mtu" -> value.toIntOrNull()?.let { mtu = it }
                     }
                 }
             }
-            val config = NetworkConfig(dir, network, inviter, addresses, routes, dns, domains, mtu, bundleUrl)
+            val config = NetworkConfig(dir, network, inviter, addresses, routes, dns, suffix ?: domains.firstOrNull(), domains, mtu, bundleUrl)
             // tincd does not start with only one of the two.
-            return if (dns.isEmpty() || domains.isEmpty()) config.withoutDns() else config
+            return if (dns.isEmpty() || config.dnsSuffix == null) config.withoutDns() else config
         }
 
         private fun cidr(s: String): CidrAddr? {
