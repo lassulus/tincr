@@ -164,6 +164,12 @@ const COMMANDS: &[CmdEntry] = &[
         help: "generate-keys          Generate new keys (Ed25519 only).",
     },
     CmdEntry {
+        name: "public-key",
+        needs_daemon: false,
+        run: Run::Opt(cmd::genkey::public_key),
+        help: "public-key [FILE]      Print the public key of a private key file.",
+    },
+    CmdEntry {
         name: "sign",
         needs_daemon: false,
         run: Run::Opt(cmd_sign),

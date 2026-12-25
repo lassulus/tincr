@@ -50,7 +50,7 @@
 
 use std::fs;
 use std::io::{BufRead, BufReader, BufWriter, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::cmd::exchange::get_my_name;
 use crate::cmd::{CmdError, io_err};
@@ -104,6 +104,17 @@ pub fn run(paths: &Paths) -> Result<(), CmdError> {
         writeln!(f, "Ed25519PublicKey = {pubkey_b64}").map_err(io_err(&public_path))?;
     }
 
+    Ok(())
+}
+
+/// Print the public key of the private key in `file`, by default of this node.
+///
+/// # Errors
+/// The private key is missing or malformed.
+pub fn public_key(paths: &Paths, file: Option<&str>) -> Result<(), CmdError> {
+    let path = file.map_or_else(|| paths.ed25519_private(), PathBuf::from);
+    let sk = keypair::read_private(&path)?;
+    println!("{}", b64::encode(sk.public_key()));
     Ok(())
 }
 

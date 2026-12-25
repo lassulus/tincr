@@ -118,6 +118,10 @@ Same as
 .It Cm generate-rsa-keys Op Ar BITS
 No-op; prints a warning and exits 0.
 Kept for compatibility with init scripts.
+.It Cm public-key Op Ar FILE
+Print the public key of the private key in
+.Ar FILE ,
+by default of this node.
 .It Cm sign Op Ar FILE
 Write a signed copy of
 .Ar FILE

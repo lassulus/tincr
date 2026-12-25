@@ -64,3 +64,23 @@ fn generate_keys_needs_name_in_tinc_conf() {
     conf.tinc(&["generate-ed25519-keys"])
         .fails_with("Could not find Name");
 }
+
+/// Of this node, or of a key file without any configuration.
+#[test]
+fn public_key_of_private_key() {
+    let conf = Conf::init("alice");
+    let key = conf.tinc(&["public-key"]).succeeds();
+    assert!(
+        conf.read("hosts/alice")
+            .contains(&format!("Ed25519PublicKey = {key}"))
+    );
+
+    let file = conf.base().join("ed25519_key.priv");
+    let bare = Conf::bare();
+    assert_eq!(
+        bare.tinc(&["public-key", file.to_str().unwrap()])
+            .succeeds(),
+        key
+    );
+    bare.tinc(&["public-key"]).fails_with("ed25519_key.priv");
+}
