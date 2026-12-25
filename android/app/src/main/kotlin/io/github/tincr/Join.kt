@@ -9,7 +9,7 @@ object Join {
     private val LINK = Regex("""(\[[^\s\]]+]|[^\s/:\[\]<>()"']+)(:\d+)?/[0-9A-Za-z_-]{48}(?![0-9A-Za-z_-])""")
     private const val LABEL = "[0-9A-Za-z_-]{1,63}"
     private val DOMAIN = Regex("""$LABEL(\.$LABEL)*""")
-    private const val DEVICE = "DeviceType = fd\nDevice = @tincr-tun\n"
+    internal const val DEVICE = "DeviceType = fd\nDevice = @tincr-tun\n"
 
     // `HOST[:PORT]/SLUG` out of a link or a whole message.
     fun parseLink(s: String): String? = LINK.find(s)?.value
@@ -84,7 +84,7 @@ object Join {
         .distinctBy { it.javaClass }
 
     // Null for what VpnService.Builder would refuse at every start.
-    private fun cidr(s: String): CidrAddr? {
+    internal fun cidr(s: String): CidrAddr? {
         val address = s.substringBefore('/')
         val prefix = s.substringAfter('/', "").toIntOrNull() ?: return null
         val ip = ipLiteral(address) ?: return null
@@ -92,7 +92,7 @@ object Join {
         return CidrAddr(address, prefix)
     }
 
-    private fun subnet(c: CidrAddr): CidrAddr {
+    internal fun subnet(c: CidrAddr): CidrAddr {
         val b = InetAddress.getByName(c.address).address
         for (i in b.indices) {
             val keep = (c.prefix - i * 8).coerceIn(0, 8)

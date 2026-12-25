@@ -13,6 +13,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
 import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
 import androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult
 import androidx.compose.runtime.Composable
@@ -42,6 +43,7 @@ import io.github.tincr.ui.StatsState
 import io.github.tincr.ui.Tab
 import io.github.tincr.ui.TincrTheme
 import io.github.tincr.ui.link
+import java.io.FileNotFoundException
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.Dispatchers
@@ -145,6 +147,12 @@ class MainActivity : ComponentActivity() {
         val camera = rememberLauncherForActivityResult(RequestPermission()) { granted ->
             if (granted) scanning = true else cameraDenied = true
         }
+        val pickFile = rememberLauncherForActivityResult(OpenDocument()) { uri ->
+            if (uri != null) {
+                refusal = null
+                joiner.import { contentResolver.openInputStream(uri) ?: throw FileNotFoundException("$uri") }
+            }
+        }
         // Asked once it is clear what for. After a "no" Android gives a rationale.
         val notify = rememberLauncherForActivityResult(RequestPermission()) {}
         LaunchedEffect(link) {
@@ -216,7 +224,12 @@ class MainActivity : ComponentActivity() {
         if (join.open && join.step != JoinStep.LEAVING) {
             val back = { if (join.step == JoinStep.IDLE) joiner.close() else joiner.cancel() }
             BackHandler(onBack = back)
-            JoinScreen(join, network.takeIf { join.joined }, joiner::edit, scan, { refusal = null; joiner.start() }, back)
+            JoinScreen(
+                join, network.takeIf { join.joined }, joiner::edit, scan,
+                // Not every file app knows the type of a zip.
+                onImport = { pickFile.launch(arrayOf("*/*")) },
+                onJoin = { refusal = null; joiner.start() }, onBack = back,
+            )
             return
         }
         if (!join.joined) {

@@ -114,3 +114,39 @@ tinc -n myvpn invite --replace phone
 ```
 
 Once the new phone has joined, this node refuses the old one.
+
+## Import a config file
+
+A device that should keep its key, because it moves here from another app for
+example, can import its config directory as a zip instead of joining. In the
+app, open **I got an invitation link** or **Settings → Join another network**,
+then **Import a config file**.
+
+The zip holds these files, directly or in one folder. All others are ignored.
+
+```
+tinc.conf
+ed25519_key.priv
+hosts/...
+vpn.conf
+```
+
+`tinc.conf` needs `Name` and `ConnectTo`. `OnDemand = yes` lets the phone
+[sleep](#save-battery). `Proxy` and the device, DNS and key file settings
+are dropped. `vpn.conf` is read by the app:
+
+```
+address 10.20.0.7/24
+route 192.168.5.0/24
+dns 10.20.0.53
+domain mesh
+```
+
+- `address` is the phone's own, and is required. IPv4 and IPv6 can both be set.
+- `route`, `dns` and `domain` are optional and work like `Route`, `DNSAddress`
+  and `DNSSuffix` in an invitation. Hostnames need both `dns` and `domain`.
+- `bundle https://...` is a gzipped tar of all host files. The app keeps
+  `hosts/` equal to it, except for the phone's own file.
+
+The zip contains the private key. Delete it after the import, and do not use
+the key on two devices at once.

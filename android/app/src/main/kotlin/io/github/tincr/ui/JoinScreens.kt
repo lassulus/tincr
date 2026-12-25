@@ -75,6 +75,7 @@ fun JoinScreen(
     current: String?,
     onLink: (String) -> Unit,
     onScan: () -> Unit,
+    onImport: () -> Unit,
     onJoin: () -> Unit,
     onBack: () -> Unit,
 ) {
@@ -111,6 +112,7 @@ fun JoinScreen(
             )
             Spacer(Modifier.height(14.dp))
             BigButton(stringResource(R.string.scan_instead), Icons.Filled.QrCodeScanner, primary = false, onScan)
+            if (!complete) TextLink(stringResource(R.string.import_file), onImport)
         } else {
             CircularProgressIndicator()
             Spacer(Modifier.height(12.dp))

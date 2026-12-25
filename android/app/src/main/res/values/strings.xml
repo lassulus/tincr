@@ -63,6 +63,7 @@
     <string name="join">Join network</string>
     <string name="join_and_leave">Join and leave %s</string>
     <string name="scan_instead">Scan a code instead</string>
+    <string name="import_file">Import a config file</string>
     <string name="joining">Joining…</string>
 
     <string name="camera_broken">The camera does not work. Maybe another app is using it.</string>
@@ -81,6 +82,7 @@
     <string name="join_no_address">This invitation has no address for this device. Ask for a new one and show them this message.</string>
     <string name="join_unusable">This invitation can’t work on this device. Ask for a new one and show them this message.</string>
     <string name="join_failed">Joining didn’t work. Try again. If it fails again, ask for a new invitation.</string>
+    <string name="import_failed">This file can’t be used. Ask for a new one and show them this message.</string>
     <string name="not_left">Leaving didn’t work. Try again, or restart the phone first.</string>
 
     <string name="network">Network</string>

@@ -3,8 +3,12 @@ package io.github.tincr
 import io.github.tincr.ui.JoinError
 import io.github.tincr.ui.JoinState
 import io.github.tincr.ui.JoinStep
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -201,5 +205,127 @@ class JoinerTest {
         File(folder.root, "tincd").writeText("#!/bin/sh\nexit 3")
         j.start()
         assertTrue(j.await { it.step == JoinStep.IDLE }.joined)
+    }
+
+    private val config = mapOf(
+        "phone/tinc.conf" to "Name = phone\nDeviceType = tun\nConnectTo = gate",
+        "phone/vpn.conf" to "address 10.0.0.2/24\n",
+        "phone/ed25519_key.priv" to "secret",
+        "phone/hosts/gate" to "Address = example.org\n",
+    )
+
+    private fun zip(files: Map<String, String>): ByteArray {
+        val zip = ByteArrayOutputStream()
+        ZipOutputStream(zip).use {
+            for ((name, text) in files) {
+                it.putNextEntry(ZipEntry(name))
+                it.write(text.toByteArray())
+            }
+        }
+        return zip.toByteArray()
+    }
+
+    private fun Joiner.import(files: Map<String, String>): JoinState {
+        val zip = zip(files)
+        import { ByteArrayInputStream(zip) }
+        return await { it.step == JoinStep.IDLE }
+    }
+
+    @Test
+    fun importTakesOnlyTheConfig() {
+        dir.mkdirs()
+        File(dir, "tinc.conf").writeText("old")
+        val more = mapOf("phone/tinc-up" to "", "phone/hosts/gate-up" to "", "phone/hosts/../../../evil" to "", "other/tinc.conf" to "")
+        assertEquals(JoinState(joined = true), joiner("exit 1").import(config + more))
+        assertEquals(listOf<String?>("old"), stops)
+        assertEquals("Name = phone\nConnectTo = gate\nDeviceType = fd\nDevice = @tincr-tun\n", File(dir, "tinc.conf").readText())
+        assertEquals(
+            setOf("tinc.conf", "vpn.conf", "ed25519_key.priv", "hosts/gate"),
+            dir.walk().filter { it.isFile }.map { it.relativeTo(dir).path }.toSet(),
+        )
+        assertEquals(setOf("default", "tincd"), folder.root.list()!!.toSet())
+    }
+
+    @Test
+    fun aFileThatIsNoConfigChangesNothing() {
+        dir.mkdirs()
+        File(dir, "tinc.conf").writeText("old")
+        val j = joiner("exit 1")
+        assertEquals("The zip has no tinc.conf.", j.import(emptyMap()).error!!.details)
+        assertEquals("The zip is too large.", j.import(config + ("phone/hosts/big" to "#".repeat(9 shl 20))).error!!.details)
+        assertEquals("tinc.conf has no usable Name.", j.import(config + ("phone/tinc.conf" to "Name = \$HOST")).error!!.details)
+        for (line in listOf("address 10.0.0.2/33", "route 10.0.0.1/24", "dns gate", "dns ::ffff:10.0.0.53", "mtu -1")) {
+            val error = j.import(config + ("phone/vpn.conf" to "address 10.0.0.2/24\ndomain mesh\ndns 10.0.0.53\n$line")).error!!
+            assertEquals("vpn.conf has an unusable $line.", error.details)
+        }
+        val dns = "address 10.0.0.2/24\ndomain mesh\ndns 10.0.0.53\ndns fd00::53\n"
+        assertEquals(
+            "vpn.conf has an unusable second dns 10.0.0.54.",
+            j.import(config + ("phone/vpn.conf" to "${dns}dns 10.0.0.54")).error!!.details,
+        )
+        val badName = zip(mapOf("é" to "")).map { if (it == 0xC3.toByte()) -1 else it }.toByteArray()
+        j.import { ByteArrayInputStream(badName) }
+        assertEquals(R.string.import_failed, j.await { it.step == JoinStep.IDLE }.error!!.text)
+        for (missing in listOf("tinc.conf", "vpn.conf", "ed25519_key.priv")) {
+            val error = j.import(config - "phone/$missing").error!!
+            assertEquals(R.string.import_failed, error.text)
+            assertTrue(error.details, missing in error.details)
+        }
+        assertEquals("old", File(dir, "tinc.conf").readText())
+        assertEquals(setOf("default", "tincd"), folder.root.list()!!.toSet())
+    }
+
+    @Test
+    fun importDropsWhatTheAppSets() {
+        val unsafe = "proxy=exec id\nDevice = x\nEd25519PrivateKeyFile = /x\nEd25519PublicKeyFile = /x\nDNSForward = 10.0.0.9\nDNSAddress = 10.0.0.8\nDNSSuffix = x\n"
+        val own = "\uFEFFDeviceType = dummy\n${unsafe}Subnet = 10.0.0.2\n"
+        joiner("exit 1").import(config + mapOf("phone/tinc.conf" to "Name = phone\n$unsafe", "phone/hosts/phone" to own))
+        assertEquals("Name = phone\nDeviceType = fd\nDevice = @tincr-tun\n", File(dir, "tinc.conf").readText())
+        assertEquals("Subnet = 10.0.0.2\n", File(dir, "hosts/phone").readText())
+
+        // tincd skips the first name.
+        val decoy = "-----BEGIN X-----\nName = decoy\n-----END X-----\nName = phone\n"
+        joiner("exit 1").import(config + mapOf("phone/tinc.conf" to decoy, "phone/hosts/phone" to own))
+        assertEquals("Subnet = 10.0.0.2\n", File(dir, "hosts/phone").readText())
+        assertEquals("Address = example.org\n", File(dir, "hosts/gate").readText())
+    }
+
+    @Test
+    fun aCancelledImportChangesNothing() {
+        dir.mkdirs()
+        File(dir, "tinc.conf").writeText("old")
+        val j = joiner("exit 1")
+        val zip = zip(config)
+        j.import {
+            j.cancel()
+            ByteArrayInputStream(zip)
+        }
+        assertEquals(JoinState(joined = true), j.await { it.step == JoinStep.IDLE })
+        assertEquals("old", File(dir, "tinc.conf").readText())
+        assertEquals(emptyList<String?>(), stops)
+    }
+
+    @Test
+    fun anImportOutlivesARestart() {
+        // Received, but not usable yet.
+        tmp.mkdirs()
+        File(tmp, "invitation-data").mkdirs()
+        File(tmp, "tinc.conf").writeText("Name = phone\n")
+        val j = joiner("exit 1")
+        j.await { it.step == JoinStep.IDLE }
+        j.import(config)
+        assertFalse(tmp.exists())
+        assertEquals(JoinState(joined = true), joiner("exit 1").state.value)
+    }
+
+    @Test
+    fun theOldNetworkIsBackIfTheAppDiedDuringAnImport() {
+        for (name in listOf("default.old", "default.import")) {
+            File(folder.root, name).mkdirs()
+            File(folder.root, "$name/tinc.conf").writeText(name)
+        }
+        assertEquals(JoinState(joined = true), joiner("exit 1").state.value)
+        assertEquals("default.old", File(dir, "tinc.conf").readText())
+        assertEquals(setOf("default", "tincd"), folder.root.list()!!.toSet())
     }
 }

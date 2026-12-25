@@ -5,10 +5,12 @@ import java.io.IOException
 
 // What the app reads from tincd's own config files.
 object TincConf {
-    // Key and value. tinc keys end at whitespace or '='.
+    // Key and value. tinc keys end at whitespace or '='. Like tincd, skips
+    // the byte order mark some editors start a file with.
     fun entry(line: String): Pair<String, String> {
-        val key = line.trim().takeWhile { !it.isWhitespace() && it != '=' }
-        return key.lowercase() to line.trim().drop(key.length).trim().removePrefix("=").trim()
+        val text = line.removePrefix("\uFEFF").trim()
+        val key = text.takeWhile { !it.isWhitespace() && it != '=' }
+        return key.lowercase() to text.drop(key.length).trim().removePrefix("=").trim()
     }
 
     // HostsJob may delete a host file at any time.

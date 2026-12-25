@@ -63,6 +63,7 @@
     <string name="join">Rejoindre le réseau</string>
     <string name="join_and_leave">Rejoindre ce réseau et quitter %s</string>
     <string name="scan_instead">Scanner un code à la place</string>
+    <string name="import_file">Importer un fichier de configuration</string>
     <string name="joining">Connexion au réseau…</string>
 
     <string name="camera_broken">L’appareil photo ne fonctionne pas. Une autre application l’utilise peut-être.</string>
@@ -81,6 +82,7 @@
     <string name="join_no_address">Cette invitation ne contient pas d’adresse pour cet appareil. Demandez-en une nouvelle en montrant ce message.</string>
     <string name="join_unusable">Cette invitation ne fonctionne pas sur cet appareil. Demandez-en une nouvelle en montrant ce message.</string>
     <string name="join_failed">Impossible de rejoindre le réseau. Réessayez. Si cela échoue encore, demandez une nouvelle invitation.</string>
+    <string name="import_failed">Ce fichier n’est pas utilisable. Demandez-en un nouveau en montrant ce message.</string>
     <string name="not_left">Impossible de quitter le réseau. Réessayez, ou redémarrez d’abord le téléphone.</string>
 
     <string name="network">Réseau</string>

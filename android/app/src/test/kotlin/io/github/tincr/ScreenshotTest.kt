@@ -70,7 +70,7 @@ class ScreenshotTest {
     @Test fun onboarding() = shot("1_onboarding") { OnboardingScreen({}, {}) }
     private val join = JoinState(open = true, link = "tinc://join/example.org/" + "x".repeat(48))
 
-    private fun joinShot(name: String, state: JoinState, current: String? = null) = shot(name) { JoinScreen(state, current, {}, {}, {}, {}) }
+    private fun joinShot(name: String, state: JoinState, current: String? = null) = shot(name) { JoinScreen(state, current, {}, {}, {}, {}, {}) }
 
     @Test fun joinIdle() = joinShot("1_join", join)
     @Test fun joinEmpty() = joinShot("1_join_empty", JoinState(open = true))

@@ -10,6 +10,7 @@ import io.github.tincr.ui.JoinState
 import io.github.tincr.ui.JoinStep
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.nio.file.Files
 import kotlin.concurrent.thread
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -33,13 +34,21 @@ class Joiner(
     private val linkOfTmp = File(tmp, "join.link")
     private val log = File(tmp, "join.log")
     private val old = File(dir.parentFile, dir.name + ".old")
+    private val imported = File(dir.parentFile, dir.name + ".import")
+
+    init {
+        // The app died while an import replaced the network.
+        if (imported.exists() && !dir.exists()) old.renameTo(dir)
+    }
+
     private val mutable = MutableStateFlow(JoinState(joined = File(dir, "tinc.conf").isFile))
     val state: StateFlow<JoinState> = mutable
     @Volatile private var cancelled = false
 
     init {
-        // Has a private key. Left behind if the app died while leaving.
+        // Have a private key. Left behind if the app died meanwhile.
         old.deleteRecursively()
+        imported.deleteRecursively()
         if (tmp.exists()) {
             if (linkOfTmp.isFile) edit("tinc://join/" + linkOfTmp.readText())
             // tinc can outlive the app, but not for long.
@@ -83,6 +92,25 @@ class Joiner(
                 linkOfTmp.writeText(url)
             }
             if (!received()) exchange(url)
+        }
+    }
+
+    // Takes the network from a ConfigZip instead of an invitation.
+    fun import(open: () -> InputStream) {
+        if (state.value.step != JoinStep.IDLE) return
+        work(JoinStep.JOINING, R.string.import_failed) {
+            try {
+                open().use { ConfigZip.unpack(it, imported) }
+                if (cancelled) throw JoinError(R.string.import_failed, "")
+                replace {
+                    // A received invitation would replace it at the next start.
+                    if (!tmp.deleteRecursively()) throw IOException("cannot delete $tmp")
+                    Files.move(imported.toPath(), dir.toPath())
+                }
+            } finally {
+                imported.deleteRecursively()
+            }
+            mutable.value = JoinState(joined = true)
         }
     }
 

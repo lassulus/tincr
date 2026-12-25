@@ -14,7 +14,7 @@ object HostsBundle {
     private const val MAX_BYTES = 8 shl 20
 
     // What tinc allows as a node name. Rules out paths, too.
-    private val NAME = Regex("[A-Za-z0-9_]+")
+    internal val NAME = Regex("[A-Za-z0-9_]+")
 
     // Held by whoever writes to the network or replaces it.
     val lock = Any()

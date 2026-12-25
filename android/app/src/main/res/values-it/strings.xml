@@ -63,6 +63,7 @@
     <string name="join">Unisciti alla rete</string>
     <string name="join_and_leave">Unisciti e lascia %s</string>
     <string name="scan_instead">Scansiona un codice</string>
+    <string name="import_file">Importa un file di configurazione</string>
     <string name="joining">Accesso alla rete…</string>
 
     <string name="camera_broken">La fotocamera non funziona. Forse la sta usando un’altra app.</string>
@@ -81,6 +82,7 @@
     <string name="join_no_address">Questo invito non contiene un indirizzo per questo dispositivo. Chiedine uno nuovo e mostra questo messaggio.</string>
     <string name="join_unusable">Questo invito non funziona su questo dispositivo. Chiedine uno nuovo e mostra questo messaggio.</string>
     <string name="join_failed">Non è stato possibile unirsi alla rete. Riprova. Se continua a non funzionare, chiedi un nuovo invito.</string>
+    <string name="import_failed">Questo file non è utilizzabile. Chiedine uno nuovo e mostra questo messaggio.</string>
     <string name="not_left">Non è stato possibile lasciare la rete. Riprova oppure riavvia prima il telefono.</string>
 
     <string name="network">Rete</string>

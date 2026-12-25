@@ -63,6 +63,7 @@
     <string name="join">Netzwerk beitreten</string>
     <string name="join_and_leave">Beitreten und %s verlassen</string>
     <string name="scan_instead">Stattdessen Code scannen</string>
+    <string name="import_file">Konfigurationsdatei importieren</string>
     <string name="joining">Beitritt läuft…</string>
 
     <string name="camera_broken">Die Kamera funktioniert nicht. Vielleicht verwendet sie gerade eine andere App.</string>
@@ -81,6 +82,7 @@
     <string name="join_no_address">Diese Einladung enthält keine Adresse für dieses Gerät. Bitte um eine neue und zeige dabei diese Meldung.</string>
     <string name="join_unusable">Diese Einladung funktioniert auf diesem Gerät nicht. Bitte um eine neue und zeige dabei diese Meldung.</string>
     <string name="join_failed">Der Beitritt hat nicht geklappt. Versuche es noch einmal. Wenn es wieder nicht klappt, bitte um eine neue Einladung.</string>
+    <string name="import_failed">Diese Datei lässt sich nicht verwenden. Bitte um eine neue und zeige dabei diese Meldung.</string>
     <string name="not_left">Das Verlassen hat nicht geklappt. Versuche es noch einmal oder starte vorher das Handy neu.</string>
 
     <string name="network">Netzwerk</string>

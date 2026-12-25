@@ -63,6 +63,7 @@
     <string name="join">Deelnemen aan netwerk</string>
     <string name="join_and_leave">Deelnemen en %s verlaten</string>
     <string name="scan_instead">Liever een code scannen</string>
+    <string name="import_file">Configuratiebestand importeren</string>
     <string name="joining">Bezig met deelnemen…</string>
 
     <string name="camera_broken">De camera werkt niet. Misschien wordt die door een andere app gebruikt.</string>
@@ -81,6 +82,7 @@
     <string name="join_no_address">Deze uitnodiging bevat geen adres voor dit apparaat. Vraag om een nieuwe en laat dit bericht zien.</string>
     <string name="join_unusable">Deze uitnodiging werkt niet op dit apparaat. Vraag om een nieuwe en laat dit bericht zien.</string>
     <string name="join_failed">Deelnemen is niet gelukt. Probeer het opnieuw. Vraag om een nieuwe uitnodiging als het weer mislukt.</string>
+    <string name="import_failed">Dit bestand is niet bruikbaar. Vraag om een nieuw en laat dit bericht zien.</string>
     <string name="not_left">Het netwerk verlaten is niet gelukt. Probeer het opnieuw of start de telefoon eerst opnieuw op.</string>
 
     <string name="network">Netwerk</string>
