@@ -11,6 +11,7 @@ use std::io;
 use std::io::BufRead;
 use std::io::BufReader;
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
 
 fn stderr_of(out: &Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
@@ -62,6 +63,35 @@ fn help_and_version_go_to_stdout() {
     );
     let text = String::from_utf8_lossy(&version.stdout);
     assert!(text.contains("tincd") && text.contains("(Rust)"), "{text}");
+}
+
+/// The CLI is in the same binary, by name and as a subcommand. Its
+/// messages name the command it was run as.
+#[test]
+fn runs_as_tinc() {
+    for (argv0, ctl, name) in [
+        ("/bin/tinc", &[][..], "tinc"),
+        ("tincd", &["ctl"], "tincd ctl"),
+    ] {
+        let run = |arg| {
+            Command::new(tincd_bin())
+                .arg0(argv0)
+                .args(ctl)
+                .arg(arg)
+                .output()
+                .unwrap()
+        };
+        let out = run("--version");
+        assert!(out.status.success(), "{out:?}");
+        assert!(out.stdout.starts_with(b"tinc "), "{out:?}");
+
+        let out = run("--help");
+        let usage = format!("Usage: {name} [OPTION]");
+        assert!(out.stdout.starts_with(usage.as_bytes()), "{out:?}");
+
+        let out = run("--bogus");
+        assert!(stderr_of(&out).contains(&format!("Try `{name} --help'")));
+    }
 }
 
 /// C-only debug flag still found in old how-tos: accept and warn

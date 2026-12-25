@@ -15,6 +15,9 @@
 .Op Fl -logfile Ns Op = Ns Ar FILE
 .Op Fl -pidfile Ns = Ns Ar FILE
 .Op Fl -socket Ns = Ns Ar FILE
+.Nm
+.Cm ctl
+.Ar ...
 .Sh DESCRIPTION
 .Nm
 is the daemon component of tincr, a wire-compatible Rust
@@ -35,6 +38,10 @@ run it foreground with
 and use
 .Sy Type=notify ;
 journald captures stderr.
+.Pp
+.Nm Cm ctl
+is the same as
+.Xr tinc 8 .
 .Sh OPTIONS
 .Bl -tag -width Ds
 .It Fl c , Fl -config Ns = Ns Ar DIR

@@ -263,7 +263,7 @@ For orientation, not memorisation:
 | `tinc-device` | TUN/TAP I/O and the kernel-offload helpers.                                |
 | `tincd`       | The daemon: ties the above into the two planes.                            |
 | `tincd-bpf`   | Kernel-side flow steering for the multi-queue mode.                        |
-| `tinc-tools`  | `tinc` CLI and auxiliary binaries.                                         |
+| `tinc-tools`  | `tinc` CLI, run by the `tincd` binary, and `tinc-auth`.                    |
 | `tinc-ffi`    | Test-only: builds the C SPTPS as a differential oracle.                    |
 
 Deep-dive design notes live under [`docs/design/`](design/).

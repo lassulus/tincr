@@ -1,4 +1,4 @@
-//! The `tinc` CLI binary.
+//! The `tinc` command line. The `tincd` binary runs it.
 //!
 //! ## Dispatch
 //!
@@ -16,7 +16,7 @@
 //!
 //! ## Why hand-rolled getopt, not `clap`
 //!
-//! Same call as `sptps_test`: 5 global options (`-c`, `-n`,
+//! 5 global options (`-c`, `-n`,
 //! `--force`, `--help`, `--version`) + a subcommand name +
 //! per-subcommand positionals.
 //! `clap` would handle this beautifully but pulls in ~40 transitive
@@ -36,12 +36,12 @@
 //! Any error exits 1, matching C tinc, except for `join`, see
 //! `CmdError::exit_status`.
 
-#![forbid(unsafe_code)]
-
 use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use crate::cmd::{self, CmdError, join};
+use crate::names::{Paths, PathsInput};
 use cmd::config::Action;
 use cmd::config::ConfigOutput;
 use cmd::dump::{Kind, dump, dump_invitations, parse_kind};
@@ -51,8 +51,6 @@ use std::io;
 use std::io::{IsTerminal, Read};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
-use tinc_tools::cmd::{self, CmdError, join};
-use tinc_tools::names::{Paths, PathsInput};
 
 /// How a command consumes its positionals. `main` does the arity
 /// check so individual entries don't repeat the same `match args`.
@@ -90,6 +88,8 @@ struct CmdEntry {
 /// threaded explicitly so a command's signature says whether it cares. Separate
 /// from `Paths` (path resolution, different lifetime in a future shell mode).
 struct Globals {
+    /// How the user ran us, for messages that name a command to run.
+    program: &'static str,
     /// `--force`. Currently used by: `import`
     /// (overwrite existing), eventually `set` (allow obsolete vars).
     force: bool,
@@ -452,7 +452,7 @@ fn cmd_fsck(paths: &Paths, g: &Globals, args: &[String]) -> Result<(), CmdError>
     // Reconstruct the `tinc -c CONFBASE` prefix for suggestion
     // messages. Slightly less pretty than the C (which would say
     // `tinc -n NETNAME` if you used `-n`), but always correct.
-    let cmd_prefix = format!("tinc -c {}", paths.confbase.display());
+    let cmd_prefix = format!("{} -c {}", g.program, paths.confbase.display());
 
     let report = cmd::fsck::run(paths, g.force)?;
 
@@ -761,8 +761,8 @@ fn cmd_version(_: &Paths) -> Result<(), CmdError> {
 
 /// Args are ignored; `tinc help foo` ≡ `tinc help`.
 #[expect(clippy::unnecessary_wraps)]
-fn cmd_help(_: &Paths, _: &Globals, _: &[String]) -> Result<(), CmdError> {
-    print_help();
+fn cmd_help(_: &Paths, g: &Globals, _: &[String]) -> Result<(), CmdError> {
+    print_help(g.program);
     Ok(())
 }
 
@@ -883,12 +883,14 @@ fn take_opt(
 
 /// `Err(String)` is the message to print before exiting nonzero.
 fn parse_global_options(
+    program: &'static str,
     mut args: impl Iterator<Item = String>,
 ) -> Result<(PathsInput, Globals, Vec<String>), String> {
     let mut input = PathsInput::default();
     // netname is captured into Globals in main() after `.` → None
     // normalization; this fn only parses argv.
     let mut globals = Globals {
+        program,
         force: false,
         netname: None,
     };
@@ -970,7 +972,7 @@ fn parse_global_options(
     Ok((input, globals, rest))
 }
 
-fn print_help() {
+fn print_help(program: &str) {
     // The `help` strings were written ad-hoc with varying column
     // widths; re-pad here so the description column lines up no
     // matter which entry was added last. Each help string is
@@ -979,7 +981,7 @@ fn print_help() {
     // verbatim.
     const COL: usize = 25;
 
-    println!("Usage: tinc [OPTION]... COMMAND [ARGS]...");
+    println!("Usage: {program} [OPTION]... COMMAND [ARGS]...");
     println!();
     println!("Options:");
     println!("  -c, --config=DIR    Read configuration from DIR.");
@@ -1015,12 +1017,18 @@ fn print_version() {
     println!("tinc {} (Rust)", env!("CARGO_PKG_VERSION"));
 }
 
-fn main() -> ExitCode {
-    let (input, globals, rest) = match parse_global_options(env::args().skip(1)) {
+fn try_help(program: &str) {
+    eprintln!("Try `{program} --help' for more information.");
+}
+
+/// Runs the CLI with `args`, which do not include `program`: `tinc` or
+/// `tincd ctl`.
+pub fn main(program: &'static str, args: impl Iterator<Item = String>) -> ExitCode {
+    let (input, globals, rest) = match parse_global_options(program, args) {
         Ok(x) => x,
         Err(msg) => {
             eprintln!("{msg}");
-            eprintln!("Try `tinc --help' for more information.");
+            try_help(program);
             return ExitCode::FAILURE;
         }
     };
@@ -1028,7 +1036,7 @@ fn main() -> ExitCode {
     // The --help/--version short-circuits from parse_global_options.
     match rest.first().map(String::as_str) {
         Some("--help") => {
-            print_help();
+            print_help(program);
             return ExitCode::SUCCESS;
         }
         Some("--version") => {
@@ -1038,7 +1046,7 @@ fn main() -> ExitCode {
         None => {
             // No interactive shell mode; print help, exit 1 (like bare `git`).
             eprintln!("No command given.");
-            eprintln!("Try `tinc --help' for more information.");
+            try_help(program);
             return ExitCode::FAILURE;
         }
         Some(_) => {}
@@ -1054,7 +1062,7 @@ fn main() -> ExitCode {
         .find(|c| c.name.eq_ignore_ascii_case(cmd_name))
     else {
         eprintln!("Unknown command `{cmd_name}'.");
-        eprintln!("Try `tinc --help' for more information.");
+        try_help(program);
         return ExitCode::FAILURE;
     };
 
@@ -1112,7 +1120,7 @@ fn main() -> ExitCode {
                 && !usage.is_empty()
             {
                 let usage = usage.split_once("  ").map_or(usage, |(l, _)| l);
-                eprintln!("Usage: tinc {usage}");
+                eprintln!("Usage: {program} {usage}");
             }
             ExitCode::from(e.exit_status())
         }

@@ -27,7 +27,7 @@ stdenv.mkDerivation {
   mesonFlags = [
     "--sysconfdir=/etc"
     "--localstatedir=/var"
-    "-Dcrypto=openssl" # default; explicit vs. sptps-test-c
+    "-Dcrypto=openssl" # default; explicit
     "-Dminiupnpc=disabled"
     "-Dcurses=disabled"
     "-Dreadline=disabled"

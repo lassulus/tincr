@@ -186,6 +186,5 @@ fn idp_refuses_foreign_bind() {
             clients.to_str().unwrap(),
         ],
     )
-    .wait_output()
     .fails_with("refusing");
 }

@@ -1,4 +1,4 @@
-//! tincd binary entry point.
+//! tincd binary entry point, also of the `tinc` CLI: see `cli`.
 //!
 //! Boot ordering (same as C tincd, tinc-up needs root):
 //!     detach → mlockall → `setup_network` (binds + tinc-up as root)
@@ -85,7 +85,28 @@ fn init_logging(args: &Args) {
     tincd::log_tap::init_debug_level(args.debug_level.map_or(0, |d| d as i32));
 }
 
+/// The CLI's name and argument offset when run as `tinc` or as `tincd ctl`.
+/// The latter is for installs without the symlink: `cargo install` and
+/// Android.
+fn cli() -> Option<(&'static str, usize)> {
+    let mut args = env::args_os();
+    if Path::new(&args.next()?).file_name()? == "tinc" {
+        Some(("tinc", 1))
+    } else if args.next()? == "ctl" {
+        Some(("tincd ctl", 2))
+    } else {
+        None
+    }
+}
+
 fn main() -> ExitCode {
+    match cli() {
+        Some((program, skip)) => tinc_tools::cli::main(program, env::args().skip(skip)),
+        None => daemon(),
+    }
+}
+
+fn daemon() -> ExitCode {
     let mut args = match parse_args(env::args_os().skip(1)) {
         Ok(a) => a,
         Err(e) => {

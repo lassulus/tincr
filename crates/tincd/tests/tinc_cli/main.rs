@@ -1,25 +1,22 @@
-//! The `tinc`/`tinc-auth` binaries as subprocesses; commands themselves
-//! are unit-tested in `src/cmd/`.
+//! `tinc` as a subprocess. The commands themselves are unit-tested in
+//! `tinc-tools`.
 
 use std::collections::hash_map::RandomState;
-use std::env;
 use std::fs;
 use std::hash::{BuildHasher, Hasher};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::net::UnixListener;
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
 use std::panic;
 use std::path::{Path, PathBuf};
 use std::process;
-use std::process::Child;
 use std::process::{Command, Output, Stdio};
-use std::sync::Arc;
 use std::thread;
 use std::thread::JoinHandle;
 
 mod argv;
-mod auth_http;
 mod config;
 mod ctl;
 mod dump;
@@ -27,29 +24,11 @@ mod edit;
 mod export_import;
 mod fsck;
 mod genkey;
-mod idp_http;
 mod info;
 mod init;
 mod invite_join;
 mod sign_verify;
 mod top_log_pcap;
-
-pub(crate) fn bin(name: &str) -> PathBuf {
-    let var = match name {
-        "tinc" => option_env!("CARGO_BIN_EXE_tinc"),
-        "tinc-auth" => option_env!("CARGO_BIN_EXE_tinc-auth"),
-        "sptps_test" => option_env!("CARGO_BIN_EXE_sptps_test"),
-        _ => panic!("unknown bin {name}"),
-    };
-    var.map_or_else(
-        // target/{profile}/deps/<test> → target/{profile}/<name>
-        || {
-            let exe = env::current_exe().unwrap();
-            exe.parent().unwrap().parent().unwrap().join(name)
-        },
-        PathBuf::from,
-    )
-}
 
 pub(crate) struct Run {
     pub success: bool,
@@ -106,8 +85,9 @@ pub(crate) fn tinc_stdin(args: &[&str], stdin: &[u8]) -> Run {
 }
 
 pub(crate) fn tinc_with(args: &[&str], stdin: &[u8], tweak: impl FnOnce(&mut Command)) -> Run {
-    let mut cmd = Command::new(bin("tinc"));
-    cmd.args(args)
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_tincd"));
+    cmd.arg0("tinc")
+        .args(args)
         .env_remove("NETNAME")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -200,32 +180,6 @@ impl Conf {
         });
         FakeDaemon(Some(thread))
     }
-
-    /// Every connection, for `tinc-auth`. Detached.
-    /// A daemon answering `REQ_LOOKUP_ADDR` from `table` (address →
-    /// `SUBNET OWNER`), the way it routes.
-    pub fn serve_lookup(&self, table: &'static [(&'static str, &'static str)]) {
-        self.serve_forever(move |ctl| {
-            let line = ctl.recv().unwrap();
-            let addr = line.strip_prefix("18 16 ").expect("REQ_LOOKUP_ADDR");
-            if let Some((_, row)) = table.iter().find(|(a, _)| *a == addr) {
-                ctl.send(&format!("18 16 {row}"));
-            }
-            ctl.send("18 16");
-        });
-    }
-
-    pub fn serve_forever(&self, script: impl Fn(&mut CtlConn) + Send + Sync + 'static) {
-        let (listener, cookie) = self.listen();
-        let script = Arc::new(script);
-        thread::spawn(move || {
-            while let Ok((stream, _)) = listener.accept() {
-                let cookie = cookie.clone();
-                let script = script.clone();
-                thread::spawn(move || script(&mut CtlConn::greet(stream, &cookie)));
-            }
-        });
-    }
 }
 
 fn rand_cookie() -> u128 {
@@ -293,113 +247,5 @@ impl CtlConn {
 
     pub fn close(&mut self) {
         self.writer.shutdown(Shutdown::Write).unwrap();
-    }
-}
-
-/// `tinc-auth` child, killed on drop.
-pub(crate) struct AuthDaemon(Child);
-
-impl Drop for AuthDaemon {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-impl AuthDaemon {
-    pub fn spawn(conf: &Conf, args: &[&str]) -> Self {
-        let child = Command::new(bin("tinc-auth"))
-            .arg("-c")
-            .arg(conf.base())
-            .args(["-n", "mesh", "--pidfile"])
-            .arg(conf.pidfile())
-            .args(args)
-            .env_remove("LISTEN_PID")
-            .env_remove("LISTEN_FDS")
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        Self(child)
-    }
-
-    /// Blocks until `listening`; the `IdP` port if one was announced.
-    pub fn wait_ready(&mut self) -> Option<u16> {
-        let stderr = self.0.stderr.take().unwrap();
-        let mut idp_port = None;
-        let mut seen = String::new();
-        for line in BufReader::new(stderr).lines() {
-            let line = line.unwrap();
-            seen.push_str(&line);
-            seen.push('\n');
-            if let Some(addr) = line.strip_prefix("tinc-auth: IdP listening on ") {
-                idp_port = Some(addr.rsplit_once(':').unwrap().1.parse().unwrap());
-            }
-            if line.starts_with("tinc-auth: listening") {
-                return idp_port;
-            }
-        }
-        panic!("tinc-auth exited: {seen}");
-    }
-
-    pub fn wait_output(mut self) -> Run {
-        let mut stderr = String::new();
-        self.0
-            .stderr
-            .take()
-            .unwrap()
-            .read_to_string(&mut stderr)
-            .unwrap();
-        let status = self.0.wait().unwrap();
-        Run {
-            success: status.success(),
-            code: status.code(),
-            stdout: String::new(),
-            stderr,
-            raw_stdout: Vec::new(),
-        }
-    }
-}
-
-pub(crate) struct HttpResponse {
-    pub status: u16,
-    pub headers: Vec<(String, String)>,
-    pub body: Vec<u8>,
-}
-
-impl HttpResponse {
-    pub fn read(stream: impl Read) -> Self {
-        let mut reader = BufReader::new(stream);
-        let mut line = String::new();
-        reader.read_line(&mut line).unwrap();
-        let status = line.split_whitespace().nth(1).unwrap().parse().unwrap();
-        let mut headers = Vec::new();
-        loop {
-            line.clear();
-            reader.read_line(&mut line).unwrap();
-            if line.trim_end().is_empty() {
-                break;
-            }
-            let (name, value) = line.split_once(':').unwrap();
-            headers.push((name.trim().to_owned(), value.trim().to_owned()));
-        }
-        let mut body = Vec::new();
-        reader.read_to_end(&mut body).unwrap();
-        Self {
-            status,
-            headers,
-            body,
-        }
-    }
-
-    pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers
-            .iter()
-            .find(|(key, _)| key.eq_ignore_ascii_case(name))
-            .map(|(_, value)| value.as_str())
-    }
-
-    pub fn json(&self) -> serde_json::Value {
-        serde_json::from_slice(&self.body)
-            .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&self.body)))
     }
 }

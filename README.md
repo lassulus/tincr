@@ -16,8 +16,9 @@ a drop-in replacement for an existing tinc 1.1 mesh, including
 ```sh
 # cargo
 cargo install --git https://github.com/Mic92/tincr --locked tincd
+ln -s tincd ~/.cargo/bin/tinc # or use `tincd ctl`
 
-# nix (provides tincd, tinc, tinc-auth, sptps_keypair)
+# nix (provides tincd, tinc, tinc-auth)
 nix build github:Mic92/tincr#packages.x86_64-linux.tincd
 ```
 

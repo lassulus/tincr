@@ -1,6 +1,6 @@
-# Test fixtures, not secrets. Generated with `sptps_keypair` — the PEM
-# body is tinc's non-standard b64 (LSB-first, see tinc-crypto/b64.rs);
-# `openssl genpkey` output would not parse. No RSA; we're SPTPS-only.
+# Test fixtures, not secrets. Generated with
+# `tinc generate-ed25519-keys` — the PEM body is tinc's non-standard
+# b64 (LSB-first, see tinc-crypto/b64.rs); `openssl genpkey` output would not parse. No RSA; we're SPTPS-only.
 {
   alpha = {
     ed25519Private = ''
@@ -20,8 +20,7 @@
     '';
     ed25519Public = "Yg4ZBtM/P0KUpVSXAfx1LhUMc88C6XeAG8KiR473G/L";
   };
-  # Third node for the NAT-punch test (nix/nixos-test-nat.nix). Generated
-  # the same way: `target/debug/sptps_keypair gamma.priv gamma.pub`.
+  # Third node for the NAT-punch test (nix/nixos-test-nat.nix).
   gamma = {
     ed25519Private = ''
       -----BEGIN ED25519 PRIVATE KEY-----

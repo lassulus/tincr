@@ -1,8 +1,7 @@
 //! Global options, help/version, dispatch errors.
 
 use super::Run;
-use super::{Conf, bin, tinc, tinc_with};
-use std::process::Command;
+use super::{Conf, tinc, tinc_with};
 
 fn tinc_env(env: &[(&str, &str)], args: &[&str]) -> Run {
     tinc_with(args, b"", |cmd| {
@@ -10,40 +9,6 @@ fn tinc_env(env: &[(&str, &str)], args: &[&str]) -> Run {
             cmd.env(key, value);
         }
     })
-}
-
-/// `--config=DIR` glued form must parse in `tinc-auth` like in the
-/// other binaries. Without a listener it then fails for that reason.
-#[test]
-fn tinc_auth_glued_long_opts() {
-    let out = Command::new(bin("tinc-auth"))
-        .args(["--config=/tmp", "--net=mesh", "--pidfile=/tmp/p"])
-        .env_remove("LISTEN_PID")
-        .env_remove("LISTEN_FDS")
-        .output()
-        .unwrap();
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(!out.status.success());
-    assert!(!stderr.contains("unknown argument"), "{stderr}");
-    assert!(stderr.contains("no listener"), "{stderr}");
-}
-
-/// `--sockpath` stays as an alias for `--listen-socket` so existing
-/// unit files keep working. Binding under /dev/null fails; the point
-/// is that the flag was recognised.
-#[test]
-fn tinc_auth_sockpath_alias() {
-    for flag in ["--sockpath=/dev/null/x", "--listen-socket=/dev/null/x"] {
-        let out = Command::new(bin("tinc-auth"))
-            .arg(flag)
-            .env_remove("LISTEN_PID")
-            .env_remove("LISTEN_FDS")
-            .output()
-            .unwrap();
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(!stderr.contains("unknown argument"), "{flag}: {stderr}");
-        assert!(stderr.contains("bind"), "{flag}: {stderr}");
-    }
 }
 
 #[test]

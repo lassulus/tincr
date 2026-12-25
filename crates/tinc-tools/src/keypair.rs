@@ -1,5 +1,5 @@
 //! Key generation and PEM I/O. The thin glue between `tinc-crypto::sign`
-//! and `tinc-conf::pem` that both binaries share.
+//! and `tinc-conf::pem` that `tinc` and `tinc-auth` share.
 //!
 //! ## On-disk layout
 //!
@@ -12,7 +12,6 @@
 //! KEY-----`. One body line (32 bytes → 43 b64 chars).
 
 use std::fs::File;
-use std::io::BufWriter;
 use std::path::Path;
 
 use rand_core::Rng;
@@ -22,7 +21,7 @@ use zeroize::Zeroizing;
 use std::io;
 use std::path::PathBuf;
 use tinc_conf::Config;
-use tinc_conf::pem::{PemError, read_pem, write_pem};
+use tinc_conf::pem::{PemError, read_pem};
 use tinc_crypto::b64;
 use tinc_crypto::sign::{PUBLIC_LEN, SigningKey};
 
@@ -44,31 +43,6 @@ pub fn generate() -> SigningKey {
     let mut seed = Zeroizing::new([0u8; 32]);
     os_rng().fill_bytes(&mut *seed);
     SigningKey::from_seed(&seed)
-}
-
-/// Creates both files; overwrites if they exist.
-///
-/// # Errors
-/// I/O on either file. Not transactional: you can end up with a
-/// private file written and no public file. Nothing in tinc is.
-pub fn write_pair(sk: &SigningKey, private: &Path, public: &Path) -> io::Result<()> {
-    // Private: full 96-byte blob.
-    {
-        let f = File::create(private)?;
-        let mut w = BufWriter::new(f);
-        // `to_blob` returns `[u8; 96]` by value — stack-allocated, drops
-        // after this block. No explicit zeroize needed for stack arrays
-        // in Rust (they're not heap-spilled), but the data did flow
-        // through `write_pem`'s internals, which already zeroize.
-        write_pem(&mut w, TY_PRIVATE, &sk.to_blob())?;
-    }
-    // Public: just the 32-byte half.
-    {
-        let f = File::create(public)?;
-        let mut w = BufWriter::new(f);
-        write_pem(&mut w, TY_PUBLIC, sk.public_key())?;
-    }
-    Ok(())
 }
 
 /// open + `read_pem` + length-checked copy into a fixed array.
@@ -158,44 +132,38 @@ pub enum LoadError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testutil;
+    use tinc_crypto::sign::verify;
 
-    /// Full round-trip through the filesystem. The unit tests in
-    /// `tinc-conf::pem` cover the PEM framing; this covers the *layout*
-    /// (96 bytes, private||public order) and the type strings.
+    // Written by `sptps_keypair` of C tinc.
+    const C_PRIVATE: &str = "\
+-----BEGIN ED25519 PRIVATE KEY-----
+QyFRVqXAZX9ZTUJq45bovmapbH2oqIa8EeEEuJpwpTHIng71wh6HlGD/0KjLVngk
+D8l/bHLC2YJ5QS/KNkXFZytFLCdsf8L+wSNe4rQTLlkA+tPqKrdPC97jIVCA5R6s
+-----END ED25519 PRIVATE KEY-----
+";
+    const C_PUBLIC: &str = "\
+-----BEGIN ED25519 PUBLIC KEY-----
+cbxiQH7H/iPsUjH+K00SJJgf7jqya3jQ/+ISlAQekOL
+-----END ED25519 PUBLIC KEY-----
+";
+
+    /// Covers the layout (private || public) and the type strings.
     #[test]
-    fn roundtrip_via_disk() {
-        let dir = tempfile::tempdir().unwrap();
-        let priv_path = dir.path().join("test.priv");
-        let pub_path = dir.path().join("test.pub");
-
-        let sk = generate();
-        write_pair(&sk, &priv_path, &pub_path).unwrap();
-
-        let sk2 = read_private(&priv_path).unwrap();
-        let pk2 = read_public(&pub_path).unwrap();
-
-        // Same key signs same message to same signature.
-        let msg = b"roundtrip";
-        assert_eq!(sk.sign(msg), sk2.sign(msg));
-        // Public file matches the public half of the private file.
-        assert_eq!(&pk2, sk.public_key());
-        assert_eq!(&pk2, sk2.public_key());
+    fn reads_keys_of_c_tinc() {
+        let (_dir, private) = testutil::scratch_file("k.priv", C_PRIVATE);
+        let (_dir2, public) = testutil::scratch_file("k.pub", C_PUBLIC);
+        let sk = read_private(&private).unwrap();
+        let pk = read_public(&public).unwrap();
+        assert_eq!(sk.public_key(), &pk);
+        verify(&pk, b"msg", &sk.sign(b"msg")).unwrap();
     }
 
-    /// Reading a public file as private fails on size mismatch.
     #[test]
     fn wrong_type_fails() {
-        let dir = tempfile::tempdir().unwrap();
-        let priv_path = dir.path().join("k.priv");
-        let pub_path = dir.path().join("k.pub");
-
-        let sk = generate();
-        write_pair(&sk, &priv_path, &pub_path).unwrap();
-
-        // Reading the public file as private: BEGIN type doesn't match
-        // ("PUBLIC" vs "PRIVATE") → NotFound.
+        let (_dir, public) = testutil::scratch_file("k.pub", C_PUBLIC);
         assert!(matches!(
-            read_private(&pub_path),
+            read_private(&public),
             Err(LoadError::Pem {
                 err: PemError::NotFound,
                 ..

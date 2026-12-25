@@ -107,6 +107,10 @@ form is not supported; use
 .Bl -tag -width Ds
 .It Cm generate-ed25519-keys
 Generate a new Ed25519 key pair into the configuration directory.
+The public key goes to the host file of this node, or to
+.Pa ed25519_key.pub
+if there is no
+.Pa tinc.conf .
 .It Cm generate-keys
 Same as
 .Cm generate-ed25519-keys

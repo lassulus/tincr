@@ -25,6 +25,8 @@ tinc-crypto = { path = "../tinc-crypto" }
 tinc-device = { path = "../tinc-device" }
 tinc-proto = { path = "../tinc-proto" }
 tinc-sptps = { path = "../tinc-sptps" }
+# The `tinc` CLI, for the binary only. The library must not use it.
+tinc-tools = { path = "../tinc-tools" }
 
 # slotmap for ConnId. Generational keys: a stale ConnId can't dangle
 # into a slot reused by a different connection. The C uses raw
@@ -126,11 +128,6 @@ socket2 = "0.6"
 tinc-conf = { path = "../tinc-conf" }
 tinc-crypto = { path = "../tinc-crypto" }
 tinc-sptps = { path = "../tinc-sptps" }
-# tinc-tools for the `tinc_join_against_real_daemon` integration test:
-# the REAL `cmd::join::join()` runs in-process against the spawned
-# daemon. Stronger than the in-process pump test in join.rs (real
-# TCP, real epoll, real daemon's `?` branch).
-tinc-tools = { path = "../tinc-tools" }
 # graph_kat.rs differential test (parses tests/graph_kat/graph.json)
 # + benches/throughput.rs iperf3 --json on Linux.
 serde = { workspace = true }

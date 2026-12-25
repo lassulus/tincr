@@ -4,18 +4,6 @@ version.workspace = true
 edition.workspace = true
 publish = false
 
-[[bin]]
-name = "sptps_keypair"
-path = "src/bin/sptps_keypair.rs"
-
-[[bin]]
-name = "sptps_test"
-path = "src/bin/sptps_test.rs"
-
-[[bin]]
-name = "tinc"
-path = "src/bin/tinc.rs"
-
 # nginx auth_request backend. Separate binary, not a tincd endpoint:
 # nginx workers can outlive a daemon restart, and a 503 on
 # ECONNREFUSED is the right behavior. Tailscale made the same call

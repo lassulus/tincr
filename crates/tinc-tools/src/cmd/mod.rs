@@ -1,8 +1,8 @@
 //! Subcommand implementations for the `tinc` CLI.
 //!
 //! Each module is one `cmd_*` function from `tincctl.c`, ported. They
-//! all take `&Paths` and return `Result<(), CmdError>`. The binary
-//! (`bin/tinc.rs`) does the argv → command dispatch and the `CmdError`
+//! all take `&Paths` and return `Result<(), CmdError>`. `cli.rs`
+//! does the argv → command dispatch and the `CmdError`
 //! → exit-code mapping.
 //!
 //! ## Why one module per command, not one big file

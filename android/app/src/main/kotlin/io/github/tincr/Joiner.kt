@@ -19,12 +19,12 @@ import kotlinx.coroutines.flow.update
 // Owns which network the app is in: the only join, and leaving. Activities
 // come and go meanwhile. They call it on the main thread.
 //
-// `tinc` works in `tmp` and can be killed at any time. It writes tinc.conf
+// `tincd ctl` works in `tmp` and can be killed at any time. It writes tinc.conf
 // there last, once this device is a member, so that file alone decides whether
 // we joined. Until then `tmp` stays for the next try with the same link.
 class Joiner(
     private val dir: File,
-    private val tinc: File,
+    private val tincd: File,
     private val online: () -> Boolean,
     // Runs a change of `dir` with the VPN off, and keeps it off meanwhile.
     private val whileStopped: (() -> Unit) -> Unit,
@@ -127,7 +127,7 @@ class Joiner(
     private fun exchange(url: String) {
         // Output goes to a file: tinc has to finish even if we die.
         // The prefix keeps a host like `--identity-only=x` from being an option.
-        val p = ProcessBuilder(tinc.path, "--batch", "-c", tmp.path, "join", "tinc://join/$url")
+        val p = ProcessBuilder(tincd.path, "ctl", "--batch", "-c", tmp.path, "join", "tinc://join/$url")
             .redirectErrorStream(true).redirectOutput(log).start()
         await(p::isAlive, p::destroy)
         if (received()) return
@@ -147,7 +147,7 @@ class Joiner(
         }
     }
 
-    private fun orphans() = Tincd.pids(tmp, tinc.name)
+    private fun orphans() = Tincd.pids(tmp, ctl = true)
 
     private fun received() = File(tmp, "tinc.conf").isFile
 
@@ -192,7 +192,7 @@ class Joiner(
             val connectivity = app.getSystemService(ConnectivityManager::class.java)
             Joiner(
                 app.networkDir,
-                File(app.applicationInfo.nativeLibraryDir, "libtinc.so"),
+                File(app.applicationInfo.nativeLibraryDir, "libtincd.so"),
                 online = { connectivity.activeNetwork != null },
                 whileStopped = { change -> TincrVpnService.whileStopped(app, change) },
             )

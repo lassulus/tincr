@@ -11,8 +11,6 @@
   rustfmt,
   gnumake,
   jq,
-  meson,
-  ninja,
   pkg-config,
   openssl,
   bubblewrap ? null,
@@ -25,16 +23,12 @@
   perf ? null,
   # local
   tincd-c,
-  sptps-test-c,
 }:
 mkShell {
-  # Cross-impl tests (crates/tincd/tests/crossimpl.rs and
-  # crates/tinc-tools/tests/self_roundtrip.rs) gate on these
-  # env vars: unset → SKIP. They are THE wire-compat proof and
+  # Cross-impl tests (crates/tincd/tests/netns/crossimpl.rs) gate on
+  # this env var: unset → SKIP. They are THE wire-compat proof and
   # must run with the rest of the suite, not be opt-in.
   TINC_C_TINCD = "${tincd-c}/sbin/tincd";
-  TINC_C_SPTPS_TEST = "${sptps-test-c}/bin/sptps_test";
-  TINC_C_SPTPS_KEYPAIR = "${sptps-test-c}/bin/sptps_keypair";
 
   packages = [
     cargo
@@ -44,10 +38,6 @@ mkShell {
     rustfmt
     gnumake
     jq # vectors.json sanity-checking
-    # cross-impl tests need a C sptps_test to talk to; meson
-    # builds it in nolegacy mode (no openssl).
-    meson
-    ninja
     pkg-config
     openssl # tinc-crypto ChaPoly backend
     iperf3

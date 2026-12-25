@@ -1,4 +1,5 @@
 use super::Conf;
+use std::fs;
 
 /// The old key is `#`-commented in both files and a fresh one
 /// appended.
@@ -40,10 +41,26 @@ fn generate_keys_rotates() {
     assert!(!host_before.contains(live[0]), "key did not change");
 }
 
-/// C falls back to writing `ed25519_key.pub`; we require tinc.conf.
+/// A key pair for a node that is configured elsewhere.
 #[test]
-fn generate_keys_needs_tinc_conf() {
-    Conf::bare()
-        .tinc(&["generate-ed25519-keys"])
-        .fails_with("tinc.conf");
+fn generate_keys_without_tinc_conf() {
+    let conf = Conf::bare();
+    conf.tinc(&["generate-ed25519-keys"]).succeeds();
+    assert!(
+        conf.read("ed25519_key.priv")
+            .starts_with("-----BEGIN ED25519 PRIVATE KEY-----")
+    );
+    assert!(
+        conf.read("ed25519_key.pub")
+            .starts_with("Ed25519PublicKey = ")
+    );
+}
+
+/// The daemon would not find a key next to a broken tinc.conf.
+#[test]
+fn generate_keys_needs_name_in_tinc_conf() {
+    let conf = Conf::bare();
+    fs::write(conf.base().join("tinc.conf"), "Port = 655\n").unwrap();
+    conf.tinc(&["generate-ed25519-keys"])
+        .fails_with("Could not find Name");
 }

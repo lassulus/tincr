@@ -46,12 +46,10 @@
           kat-graph = pkgs.callPackage ./nix/kat-graph.nix { };
           kat-checksum = pkgs.callPackage ./nix/kat-checksum.nix { };
           kat-node-id = pkgs.callPackage ./nix/kat-node-id.nix { };
-          sptps-test-c = pkgs.callPackage ./nix/sptps-test-c.nix { };
           tincd-c = pkgs.callPackage ./nix/tincd-c.nix { };
           tincd = pkgs.callPackage ./nix/tincd.nix {
             craneLib = crane.mkLib pkgs;
             tincd-c = self.packages.${system}.tincd-c;
-            sptps-test-c = self.packages.${system}.sptps-test-c;
           };
           # Pre-Haswell x86_64 (no AVX2). See baselineCpu in tincd.nix.
           tincd-compat = self.packages.${system}.tincd.override { baselineCpu = true; };
@@ -79,7 +77,7 @@
         system: pkgs:
         {
           default = pkgs.callPackage ./nix/devshell.nix {
-            inherit (self.packages.${system}) tincd-c sptps-test-c;
+            inherit (self.packages.${system}) tincd-c;
           };
           fuzz = pkgs.callPackage ./nix/fuzz-shell.nix { };
         }

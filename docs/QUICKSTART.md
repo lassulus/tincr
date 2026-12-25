@@ -3,8 +3,7 @@
 This guide connects two machines into a mesh.
 
 All commands assume the `tincd` package from this repo is on `PATH`
-(it ships `tincd`, `tinc`, `tinc-auth`,
-`sptps_keypair`). Everything that touches `/etc/tinc` or
+(it ships `tincd`, `tinc`, `tinc-auth`). Everything that touches `/etc/tinc` or
 `/dev/net/tun` needs root. Prefix the commands with `sudo` or run
 them from a root shell.
 

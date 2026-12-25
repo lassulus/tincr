@@ -15,7 +15,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
-// Against shell scripts in place of tinc.
+// Against shell scripts in place of tincd.
 class JoinerTest {
     @get:Rule
     val folder = TemporaryFolder()
@@ -32,17 +32,17 @@ class JoinerTest {
 
     private fun File.readTextOrNull() = if (isFile) readText() else null
 
-    // $3 is the directory tinc writes to.
+    // $4 is the directory it writes to.
     private val receive = """
-        printf 'Name = phone\nIfconfig = 10.0.0.2/24\n' > "$3/invitation-data"
-        echo 'Name = phone' > "$3/tinc.conf"
+        printf 'Name = phone\nIfconfig = 10.0.0.2/24\n' > "$4/invitation-data"
+        echo 'Name = phone' > "$4/tinc.conf"
     """
 
     private fun joiner(script: String): Joiner {
-        val tinc = File(folder.root, "tinc")
-        tinc.writeText("#!/bin/sh\n" + script.trimIndent())
-        tinc.setExecutable(true)
-        return Joiner(dir, tinc, { online }) { change ->
+        val tincd = File(folder.root, "tincd")
+        tincd.writeText("#!/bin/sh\n" + script.trimIndent())
+        tincd.setExecutable(true)
+        return Joiner(dir, tincd, { online }) { change ->
             stops += File(dir, "tinc.conf").readTextOrNull()
             whileStopped()
             change()
@@ -108,8 +108,8 @@ class JoinerTest {
     @Test
     fun onlyTheSameLinkContinuesAnUnfinishedJoin() {
         val script = """
-            [ ! -e "$3/key" ] || echo again
-            touch "$3/key"
+            [ ! -e "$4/key" ] || echo again
+            touch "$4/key"
             exit 1
         """
         assertEquals("", joiner(script).fail().details)
@@ -125,7 +125,7 @@ class JoinerTest {
     @Test
     fun receivedConfigSurvivesTheAppsDeath() {
         tmp.mkdirs()
-        ProcessBuilder("sh", "-c", receive, "tinc", "", "", tmp.path).start().waitFor()
+        ProcessBuilder("sh", "-c", receive, "tincd", "", "", "", tmp.path).start().waitFor()
 
         assertTrue(joiner("exit 1").await { it.step == JoinStep.IDLE }.joined)
         assertTrue(File(dir, "vpn.conf").isFile)
@@ -198,7 +198,7 @@ class JoinerTest {
         whileStopped = { throw IOException() }
         assertEquals(R.string.join_failed, j.fail().text)
         whileStopped = {}
-        File(folder.root, "tinc").writeText("#!/bin/sh\nexit 3")
+        File(folder.root, "tincd").writeText("#!/bin/sh\nexit 3")
         j.start()
         assertTrue(j.await { it.step == JoinStep.IDLE }.joined)
     }

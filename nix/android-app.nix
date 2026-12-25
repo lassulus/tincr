@@ -51,7 +51,6 @@ stdenv.mkDerivation (finalAttrs: {
   postPatch = ''
     mkdir -p app/src/main/jniLibs/${abi}
     cp ${tincd}/bin/tincd app/src/main/jniLibs/${abi}/libtincd.so
-    cp ${tincd}/bin/tinc app/src/main/jniLibs/${abi}/libtinc.so
     cat >> gradle.properties <<EOF
     android.aapt2FromMavenOverride=${android.aapt2}
     tincr.versionCode=${toString versionCode}

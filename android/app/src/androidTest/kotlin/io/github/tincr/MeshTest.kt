@@ -88,9 +88,9 @@ class MeshTest {
     }
 
     private fun tinc(dir: File, vararg args: String): String {
-        val bin = File(ctx.applicationInfo.nativeLibraryDir, "libtinc.so")
+        val bin = File(ctx.applicationInfo.nativeLibraryDir, "libtincd.so")
         val p = ProcessBuilder(
-            bin.absolutePath, "--batch", "-c", dir.absolutePath,
+            bin.absolutePath, "ctl", "--batch", "-c", dir.absolutePath,
             "--pidfile", File(dir, "tincd.pid").absolutePath, *args,
         ).redirectErrorStream(true).start()
         val out = p.inputStream.bufferedReader().readText()

@@ -37,9 +37,9 @@
 //! ## The two output files
 //!
 //! Same asymmetry as `init`: private PEM at `ed25519_key.priv`, public
-//! config line in `hosts/NAME`. `disable_old_keys` runs on both before
-//! append. We don't support genkey-before-init; `sptps_keypair`
-//! covers that workflow better.
+//! config line in `hosts/NAME`, or like C tinc in `ed25519_key.pub` if
+//! there is no `tinc.conf`. `disable_old_keys` runs on both before
+//! append.
 //!
 //! ## Append, not excl
 //!
@@ -63,18 +63,20 @@ use super::open_nofollow;
 use super::write_private_key;
 use tinc_crypto::b64;
 
-/// `cmd_generate_ed25519_keys`. We require the name; see module doc.
+/// `cmd_generate_ed25519_keys`.
 ///
 /// # Errors
 ///
-/// `BadInput` if `tinc.conf` has no `Name` (or doesn't exist). `Io`
+/// `BadInput` if `tinc.conf` exists but has no `Name`. `Io`
 /// for any filesystem failure. `Exists` is *not* possible — we append,
 /// not excl.
 pub fn run(paths: &Paths) -> Result<(), CmdError> {
-    let name = get_my_name(paths)?;
-
     let priv_path = paths.ed25519_private();
-    let host_path = paths.host_file(&name);
+    let public_path = if paths.tinc_conf().exists() {
+        paths.host_file(&get_my_name(paths)?)
+    } else {
+        paths.confbase.join("ed25519_key.pub")
+    };
 
     // disable_old_keys on both files
     // Run both up front, then both writes — "do all the mutating
@@ -84,7 +86,7 @@ pub fn run(paths: &Paths) -> Result<(), CmdError> {
     // genkey-on-fresh-dir (after `mkdir -p hosts/`) works — disable
     // does nothing, append creates.
     disable_old_keys(&priv_path)?;
-    disable_old_keys(&host_path)?;
+    disable_old_keys(&public_path)?;
 
     // Generate
     eprintln!("Generating Ed25519 key pair:");
@@ -97,9 +99,9 @@ pub fn run(paths: &Paths) -> Result<(), CmdError> {
 
     // Append public (config line, LSB-first b64)
     {
-        let mut f = open_append(&host_path, 0o666)?;
+        let mut f = open_append(&public_path, 0o666)?;
         let pubkey_b64 = b64::encode(sk.public_key());
-        writeln!(f, "Ed25519PublicKey = {pubkey_b64}").map_err(io_err(&host_path))?;
+        writeln!(f, "Ed25519PublicKey = {pubkey_b64}").map_err(io_err(&public_path))?;
     }
 
     Ok(())

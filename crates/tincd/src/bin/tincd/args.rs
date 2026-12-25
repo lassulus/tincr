@@ -245,6 +245,7 @@ where
             "--help" | "-h" => {
                 // stdout so `tincd --help | less` works.
                 println!("Usage: tincd [option]...");
+                println!("       tincd ctl ...      Same as tinc, see tincd ctl --help.");
                 println!();
                 println!("  -c, --config=DIR        Read configuration from DIR.");
                 println!("  -n, --net=NETNAME       Connect to net NETNAME.");
