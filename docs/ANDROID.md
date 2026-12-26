@@ -115,40 +115,56 @@ tinc -n myvpn invite --replace phone
 
 Once the new phone has joined, this node refuses the old one.
 
-## Import a config file
+## Import an existing node
 
-A device that should keep its key, because it moves here from another app for
-example, can import its config directory as a zip instead of joining. In the
-app, open **I got an invitation link** or **Settings → Join another network**,
-then **Import a config file**.
+If the phone already is a node in your network, for example through another
+tinc app, you can move it to this app. It keeps its name, address and key,
+so the other nodes need no change.
 
-The zip holds these files, directly or in one folder. All others are ignored.
+You need the node's config directory with its Ed25519 key,
+`ed25519_key.priv`. `tinc.conf` needs the node's `Name` and a `ConnectTo`.
 
-```
-tinc.conf
-ed25519_key.priv
-hosts/...
-vpn.conf
-```
+1. Add a file `vpn.conf` to the directory. It tells the app which address
+   and routes to set on the phone:
 
-`tinc.conf` needs `Name` and `ConnectTo`. `OnDemand = yes` lets the phone
-[sleep](#save-battery). `Proxy` and the device, DNS and key file settings
-are dropped. `vpn.conf` is read by the app:
+   ```
+   address 10.20.0.7/24
+   ```
 
-```
-address 10.20.0.7/24
-route 192.168.5.0/24
-dns 10.20.0.53
-domain mesh
-```
+   Use the address the phone has now. With `/24`, it reaches all of
+   `10.20.0.0/24` through the VPN.
 
-- `address` is the phone's own, and is required. IPv4 and IPv6 can both be set.
-- `route`, `dns` and `domain` are optional and work like `Route`, `DNSAddress`
-  and `DNSSuffix` in an invitation. Hostnames need both `dns` and `domain`.
-- `suffix mesh` instead of `domain mesh` resolves `alice.mesh`, but not the
-  short form `alice`.
-- `bundle https://...` is a gzipped tar of all host files. The app keeps
-  `hosts/` equal to it, except for the phone's own file.
+2. Pack the files into a zip:
 
-The zip contains the private key. Delete it after the import, and do not use
-the key on two devices at once.
+   ```sh
+   zip -r phone.zip tinc.conf vpn.conf ed25519_key.priv hosts
+   ```
+
+3. Copy the zip to the phone and turn off the old app. Two devices or apps
+   must never use the same key at once.
+
+4. In the tincr app, tap **I got an invitation link**, then **Import a config
+   file**, and choose the zip. If the app is already in a network, start at
+   **Settings → Join another network**. The import replaces that network.
+
+5. Delete all copies of the zip. It contains the private key.
+
+The app ignores scripts such as `tinc-up`, and the settings `Proxy`,
+`DNSAddress`, `DNSSuffix` and `DNSForward`. To
+[save battery](#save-battery), add the two lines from that section to
+`tinc.conf`.
+
+`vpn.conf` can have more lines, one setting each:
+
+| Line | Meaning |
+|---|---|
+| `address fd00::7/64` | Another address, for example IPv6. |
+| `route 192.168.5.0/24` | Reach a network behind one of your nodes. |
+| `dns 10.20.0.53` | Any free address in your network. Needed for [hostnames](#use-hostnames), together with `domain` or `suffix`. |
+| `domain mesh` | Open nodes as `alice.mesh` or `alice`. |
+| `suffix mesh` | Open nodes as `alice.mesh` only. |
+| `bundle https://example.org/hosts.tar.gz` | Keep `hosts/` up to date from a gzipped tar. |
+
+The tar for `bundle` holds the host files of all nodes, including the phone,
+without a folder around them. The app deletes host files that are missing
+in it.
