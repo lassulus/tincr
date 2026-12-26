@@ -370,8 +370,7 @@ Probe for the actual path MTU.
 Rewrite TCP MSS in forwarded SYN segments to fit the path MTU.
 .It Va Compression Li = Ar LEVEL Po 0 Pc Bq server, host
 Compression level peers should use towards us: 0 none, 1\(en9 zlib,
-12 LZ4.
-LZO (10\(en11) is not available in this build.
+10 fast LZO, 11 best LZO, 12 LZ4.
 .It Va IndirectData Li = yes | no Po no Pc Bq server, host
 Always route data to this node via the meta-connection path, even when
 direct UDP would be possible.

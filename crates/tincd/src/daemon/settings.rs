@@ -112,8 +112,7 @@ pub struct DaemonSettings {
     pub udp_discovery_timeout: u32,
     /// `Compression = N` config knob. Advertised in `ANS_KEY`; peers
     /// compress TOWARDS us at this level. Default 0 (none). 1-9
-    /// zlib, 10 LZO (vendored minilzo), 12 LZ4. 11 (LZO `_999`) is
-    /// rejected at setup: minilzo can decompress it but not produce it.
+    /// zlib, 10 and 11 LZO, 12 LZ4.
     pub compression: u8,
     /// When set, `forward_packet` decrements TTL after the forward
     /// decision. Makes `traceroute` through the mesh show each hop.
@@ -685,20 +684,12 @@ pub(crate) fn load_settings(config: &tinc_conf::Config) -> Result<DaemonSettings
         settings.proxy = parse_proxy_config(e.get_str()).map_err(SetupError::Config)?;
     }
 
-    // Compression. HOST-tagged. Reject LzoHi (minilzo lacks `_999`
-    // compress) and anything outside 0..=12.
+    // Compression. HOST-tagged.
     if let Some(e) = config.lookup("Compression").next()
         && let Some(raw) = get_int(e)
     {
         let v = u8::try_from(raw).unwrap_or(u8::MAX);
         match compress::Level::from_wire(v) {
-            compress::Level::LzoHi => {
-                return Err(SetupError::Config(format!(
-                    "Compression = {}: LZO level 11 (lzo1x_999) is \
-                     unavailable on this node",
-                    e.get_str()
-                )));
-            }
             compress::Level::None if v != 0 => {
                 return Err(SetupError::Config(format!(
                     "Compression = {} is unrecognized by this node",
@@ -885,14 +876,6 @@ mod tests {
         let want: Vec<SocketAddr> =
             vec!["127.0.0.1:0".parse().unwrap(), "[::1]:0".parse().unwrap()];
         assert_eq!(s.bind_to_address, want);
-    }
-
-    #[test]
-    fn compression_lzo_lo_accepted_hi_rejected() {
-        let s = load_settings(&cfg(&["Compression = 10"]))
-            .expect("LzoLo round-trips via vendored minilzo");
-        assert_eq!(s.compression, 10);
-        assert!(load_settings(&cfg(&["Compression = 11"])).is_err());
     }
 
     #[test]

@@ -132,7 +132,6 @@ impl Daemon {
                 payload // didn't help, fall back to raw
             }
         } else {
-            // LZO stub or backend error.
             log::debug!(target: "tincd::net",
                         "Error while compressing packet to {to_name}");
             payload

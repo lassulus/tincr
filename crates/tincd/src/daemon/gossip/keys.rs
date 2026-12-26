@@ -537,19 +537,7 @@ impl Daemon {
             });
         }
 
-        // Reject LzoHi (11): minilzo lacks `lzo1x_999_compress`, so
-        // surface it here instead of silent packet loss on their side.
         let their_compression = u8::try_from(msg.compression).unwrap_or(0);
-        if matches!(
-            crate::compress::Level::from_wire(their_compression),
-            crate::compress::Level::LzoHi
-        ) {
-            log::error!(target: "tincd::proto",
-                        "Node {} uses bogus compression level {}: \
-                         LZO level 11 (lzo1x_999) is unavailable on this node",
-                        msg.from, their_compression);
-            return Ok(false); // don't terminate meta conn
-        }
         self.dp.tunnels.entry(from_nid).or_default().outcompression = their_compression;
 
         let Some(hs_bytes) = tinc_crypto::b64::decode(&msg.key) else {

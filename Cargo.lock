@@ -1146,6 +1146,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "rust-lzo1x"
+version = "0.5.0"
+source = "git+https://github.com/Mic92/rust-lzo1x?rev=d5a01801c4943b958899fc1825a087737f3fc4c7#d5a01801c4943b958899fc1825a087737f3fc4c7"
+
+[[package]]
 name = "rustc_version"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1545,7 +1550,6 @@ name = "tincd"
 version = "0.1.3"
 dependencies = [
  "bitflags",
- "cc",
  "env_logger",
  "flate2",
  "getrandom",
@@ -1557,6 +1561,7 @@ dependencies = [
  "nix",
  "rand_chacha",
  "rand_core",
+ "rust-lzo1x",
  "serde",
  "serde_json",
  "sha2",

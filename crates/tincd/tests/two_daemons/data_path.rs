@@ -90,11 +90,11 @@ fn link_uses_pq_kex_when_both_advertise() {
 }
 
 /// Each side compresses at the level the *receiver* asked for: alice
-/// asks zlib-6, bob asks LZ4 (12). Zeros make both codecs kick in.
+/// asks zlib-6, bob asks LZO (11). Zeros make both codecs kick in.
 #[test]
 fn compression_levels_are_negotiated_per_direction() {
     let tmp = tmp!("compress");
-    let pair = FdPair::new(tmp.path(), "Compression = 6\n", "Compression = 12\n").start();
+    let pair = FdPair::new(tmp.path(), "Compression = 6\n", "Compression = 11\n").start();
     pair.establish_udp_key();
 
     let compression_towards = |node: &Node, peer: &str| -> u8 {
@@ -105,7 +105,7 @@ fn compression_levels_are_negotiated_per_direction() {
             .unwrap();
         row.split_whitespace().nth(10).unwrap().parse().unwrap()
     };
-    assert_eq!(compression_towards(&pair.alice, "bob"), 12);
+    assert_eq!(compression_towards(&pair.alice, "bob"), 11);
     assert_eq!(compression_towards(&pair.bob, "alice"), 6);
 
     pair.alice_to_bob(&[0u8; 200]);
